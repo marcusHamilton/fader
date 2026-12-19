@@ -46,71 +46,71 @@ impl App {
         self.start_dual(true);
     }
 
+    /// Returns false (and says why) if it couldn't start.
     pub(super) fn start_dual(&mut self, loud: bool) -> bool {
+        let started = self
+            .dual_ends()
+            .and_then(|(from, to)| self.combine(from, to));
+        if let Err(msg) = &started {
+            log(msg);
+            if loud {
+                notify("Dual output", msg);
+            }
+        }
+        started.is_ok()
+    }
+
+    /// The real outputs dual output plays on, as the settings name them.
+    fn dual_ends(&self) -> Result<(Sink, Sink), String> {
+        let mirror = &self.settings.config.mirror;
+        if mirror.to.is_empty() {
+            return Err(
+                "Choose the second device first: click Dual output in Fader's window.".into(),
+            );
+        }
         let (sinks, default) = Self::sinks_and_default();
         let devs = pulse::devices(&sinks);
         let default = default.filter(|d| d != pulse::DUAL_SINK);
-        let from = pick_device(&devs, &self.settings.config.mirror.from, default.as_deref());
-        let to = pick_device(&devs, &self.settings.config.mirror.to, default.as_deref());
-        let (Some(from), Some(to)) = (from, to) else {
-            let msg = if self.settings.config.mirror.to.is_empty() {
-                "Choose the second device first: click Dual output in Fader's window.".to_string()
-            } else {
-                format!(
-                    "Couldn't find both outputs (from \"{}\", to \"{}\"). Run fader --devices to see their names.",
-                    self.settings.config.mirror.from, self.settings.config.mirror.to
-                )
-            };
-            log(&msg);
-            if loud {
-                notify("Dual output", &msg);
-            }
-            return false;
+        let sink = |wanted: &str| {
+            pick_device(&devs, wanted, default.as_deref())
+                .and_then(|d| sinks.iter().find(|s| s.name == d.id))
+                .cloned()
         };
-        if from.id == to.id {
-            if loud {
-                notify(
-                    "Dual output",
-                    &format!(
-                        "Both outputs are {}. Choose another second device in Fader's window.",
-                        to.name
-                    ),
-                );
-            }
-            return false;
+        let (Some(from), Some(to)) = (sink(&mirror.from), sink(&mirror.to)) else {
+            return Err(format!(
+                "Couldn't find both outputs (from \"{}\", to \"{}\"). Run fader --devices to see their names.",
+                mirror.from, mirror.to
+            ));
+        };
+        if from.name == to.name {
+            return Err(format!(
+                "Both outputs are {}. Choose another second device in Fader's window.",
+                to.description
+            ));
         }
-        let find = |id: &str| sinks.iter().find(|s| s.name == id).cloned();
-        let (Some(from), Some(to)) = (find(&from.id), find(&to.id)) else {
-            return false;
-        };
-        match pulse::start_dual(&from.name, &to.name) {
-            Ok(module) => {
-                // Everything on the first output moves to the combined one.
-                let _ = pulse::set_default_sink(pulse::DUAL_SINK);
-                for s in pulse::streams() {
-                    if s.sink == from.index
-                        && s.owner_module != Some(module)
-                        && !self.routed.contains_key(&s.index)
-                    {
-                        let _ = pulse::move_stream(s.index, pulse::DUAL_SINK);
-                    }
-                }
-                log(format!(
-                    "Dual output on: {} and {}",
-                    from.description, to.description
-                ));
-                self.dual = Some(Dual { module, from, to });
-                self.apply_mirror_level();
-                true
-            }
-            Err(e) => {
-                log(format!("Dual output couldn't start: {e}"));
-                if loud {
-                    notify("Dual output couldn't start", &e);
-                }
-                false
+        Ok((from, to))
+    }
+
+    /// Makes the combined output and moves what's playing on `from` to it.
+    fn combine(&mut self, from: Sink, to: Sink) -> Result<(), String> {
+        let module = pulse::start_dual(&from.name, &to.name)
+            .map_err(|e| format!("Dual output couldn't start: {e}"))?;
+        let _ = pulse::set_default_sink(pulse::DUAL_SINK);
+        for s in pulse::streams() {
+            if s.sink == from.index
+                && s.owner_module != Some(module)
+                && !self.routed.contains_key(&s.index)
+            {
+                let _ = pulse::move_stream(s.index, pulse::DUAL_SINK);
             }
         }
+        log(format!(
+            "Dual output on: {} and {}",
+            from.description, to.description
+        ));
+        self.dual = Some(Dual { module, from, to });
+        self.apply_mirror_level();
+        Ok(())
     }
 
     pub(super) fn stop_dual(&mut self) {

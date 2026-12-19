@@ -76,44 +76,21 @@ impl App {
 
     /// Returns false (and says why) if it couldn't start.
     pub(super) fn start_mirror(&mut self, loud: bool) -> bool {
-        let devs = self.devices();
-        let default = audio::default_output_id(&self.en);
-        let cfg = &self.settings.config.mirror;
-        let Some(from) = pick_device(&devs, &cfg.from, default.as_deref()).cloned() else {
-            let msg = format!(
-                "No output device matches \"{}\". Devices: {}",
-                cfg.from,
-                Self::device_list_text(&devs)
-            );
-            self.tray.notify("Dual output didn't start", &msg, true);
-            log(msg);
-            return false;
-        };
-        let Some(to) = pick_device(&devs, &cfg.to, default.as_deref()).cloned() else {
-            let msg = if cfg.to.is_empty() {
-                "Choose the second device first: click Dual output in Fader's window.".to_string()
-            } else {
-                format!(
-                    "No output device matches \"{}\". Devices: {}",
-                    cfg.to,
-                    Self::device_list_text(&devs)
-                )
-            };
-            self.tray.notify("Dual output didn't start", &msg, true);
-            log(msg);
-            return false;
-        };
-        if from.id == to.id {
-            let msg = format!(
-                "{} is already the main output, so there's nothing to copy it to.",
-                to.name
-            );
-            if loud {
-                self.message("Dual output", "Same device");
+        let (from, to) = match self.mirror_ends() {
+            Ok(ends) => ends,
+            Err(MirrorProblem::Missing(msg)) => {
+                self.tray.notify("Dual output didn't start", &msg, true);
+                log(msg);
+                return false;
             }
-            self.tray.notify("Dual output didn't start", &msg, false);
-            return false;
-        }
+            Err(MirrorProblem::SameDevice(msg)) => {
+                if loud {
+                    self.message("Dual output", "Same device");
+                }
+                self.tray.notify("Dual output didn't start", &msg, false);
+                return false;
+            }
+        };
         let gain = if self.mirror_muted {
             0.0
         } else {
@@ -122,6 +99,36 @@ impl App {
         log(format!("Dual output: {} -> {}", from.name, to.name));
         self.mirror = Some(Mirror::start(from.id, to.id, to.name, gain));
         true
+    }
+
+    /// The devices dual output copies from and to, as the settings name them.
+    fn mirror_ends(&self) -> Result<(DeviceInfo, DeviceInfo), MirrorProblem> {
+        let devs = self.devices();
+        let default = audio::default_output_id(&self.en);
+        let cfg = &self.settings.config.mirror;
+        let find = |wanted: &str| {
+            pick_device(&devs, wanted, default.as_deref())
+                .cloned()
+                .ok_or_else(|| {
+                    MirrorProblem::Missing(format!(
+                        "No output device matches \"{wanted}\". Devices: {}",
+                        Self::device_list_text(&devs)
+                    ))
+                })
+        };
+        if cfg.to.is_empty() {
+            return Err(MirrorProblem::Missing(
+                "Choose the second device first: click Dual output in Fader's window.".into(),
+            ));
+        }
+        let (from, to) = (find(&cfg.from)?, find(&cfg.to)?);
+        if from.id == to.id {
+            return Err(MirrorProblem::SameDevice(format!(
+                "{} is already the main output, so there's nothing to copy it to.",
+                to.name
+            )));
+        }
+        Ok((from, to))
     }
 
     pub(super) fn stop_mirror(&mut self) {
@@ -284,4 +291,12 @@ fn save_ever_routed(apps: &HashSet<String>) {
     list.sort();
     let text: String = list.iter().map(|a| format!("{a}\n")).collect();
     let _ = std::fs::write(ever_routed_file(), text);
+}
+
+/// Why dual output can't start.
+enum MirrorProblem {
+    /// A device the settings name isn't plugged in, or none is chosen.
+    Missing(String),
+    /// Both ends are the same device, which would loop the sound.
+    SameDevice(String),
 }

@@ -514,65 +514,93 @@ impl Controller {
             handled: true,
             ..Default::default()
         };
-        let cmds = &mut out.cmds;
         if let Some(kind) = self.recording {
-            if vk == VK_ESCAPE {
-                self.recording = None;
-                cmds.push(UiCmd::Recording(false));
-                cmds.push(UiCmd::Refresh);
-            } else if vk == VK_BACK || vk == VK_DELETE {
-                self.recording = None;
-                cmds.push(UiCmd::Recording(false));
-                if let Page::Group(c) = self.page {
-                    cmds.push(UiCmd::Edit(Edit::SetKey(c, kind, None)));
-                }
-            } else if !is_modifier(vk) {
-                match Hotkey::from_parts(mods, vk) {
-                    Some(h) if h.safe_to_take() => {
-                        self.recording = None;
-                        cmds.push(UiCmd::Recording(false));
-                        if let Page::Group(c) = self.page {
-                            cmds.push(UiCmd::Edit(Edit::SetKey(c, kind, Some(h))));
-                        }
-                    }
-                    Some(h) => {
-                        self.error = Some(format!(
-                            "{h} alone would stop you typing it. Add Ctrl or Alt, or use an F key."
-                        ));
-                        cmds.push(UiCmd::Refresh);
-                    }
-                    None => {
-                        self.error =
-                            Some("That key can't be used as a hotkey. Try another.".into());
-                        cmds.push(UiCmd::Refresh);
-                    }
-                }
-            }
+            self.record_key(kind, vk, mods, &mut out.cmds);
         } else if self.editing_name.is_some() {
-            if vk == VK_RETURN {
-                self.finish_editing(cmds);
-                cmds.push(UiCmd::Refresh);
-            } else if vk == VK_ESCAPE {
-                self.editing_name = None;
-                self.error = None;
-                cmds.push(UiCmd::Refresh);
-            } else if vk == VK_BACK {
-                if let Some(n) = &mut self.editing_name {
-                    n.pop();
-                }
-                cmds.push(UiCmd::Refresh);
-            }
+            self.edit_name_key(vk, &mut out.cmds);
         } else if vk == VK_ESCAPE {
-            if self.page == Page::Mixer {
-                out.close = true;
-            } else {
-                let to = self.parent();
-                self.go(to, cmds);
-            }
+            self.escape(&mut out);
         } else {
             out.handled = false;
         }
         out
+    }
+
+    /// While recording a hotkey: Esc cancels, Backspace or Delete clears it,
+    /// and any other key that's safe to take becomes the hotkey.
+    fn record_key(&mut self, kind: KeyKind, vk: u32, mods: u32, cmds: &mut Vec<UiCmd>) {
+        let cleared = vk == VK_BACK || vk == VK_DELETE;
+        if vk == VK_ESCAPE || cleared {
+            self.stop_recording(cmds);
+            if cleared {
+                self.set_key(kind, None, cmds);
+            } else {
+                cmds.push(UiCmd::Refresh);
+            }
+            return;
+        }
+        if is_modifier(vk) {
+            return;
+        }
+        match Hotkey::from_parts(mods, vk) {
+            Some(h) if h.safe_to_take() => {
+                self.stop_recording(cmds);
+                self.set_key(kind, Some(h), cmds);
+            }
+            Some(h) => self.show_error(
+                format!("{h} alone would stop you typing it. Add Ctrl or Alt, or use an F key."),
+                cmds,
+            ),
+            None => self.show_error(
+                "That key can't be used as a hotkey. Try another.".into(),
+                cmds,
+            ),
+        }
+    }
+
+    fn stop_recording(&mut self, cmds: &mut Vec<UiCmd>) {
+        self.recording = None;
+        cmds.push(UiCmd::Recording(false));
+    }
+
+    /// Saves a group's hotkey, when a group page is showing.
+    fn set_key(&self, kind: KeyKind, key: Option<Hotkey>, cmds: &mut Vec<UiCmd>) {
+        if let Page::Group(c) = self.page {
+            cmds.push(UiCmd::Edit(Edit::SetKey(c, kind, key)));
+        }
+    }
+
+    fn show_error(&mut self, message: String, cmds: &mut Vec<UiCmd>) {
+        self.error = Some(message);
+        cmds.push(UiCmd::Refresh);
+    }
+
+    /// While typing a group name: Enter saves, Esc cancels, Backspace deletes.
+    fn edit_name_key(&mut self, vk: u32, cmds: &mut Vec<UiCmd>) {
+        match vk {
+            VK_RETURN => self.finish_editing(cmds),
+            VK_ESCAPE => {
+                self.editing_name = None;
+                self.error = None;
+            }
+            VK_BACK => {
+                if let Some(n) = &mut self.editing_name {
+                    n.pop();
+                }
+            }
+            _ => return,
+        }
+        cmds.push(UiCmd::Refresh);
+    }
+
+    /// Esc closes the window from the mixer, and goes back from anywhere else.
+    fn escape(&mut self, out: &mut Out) {
+        if self.page == Page::Mixer {
+            out.close = true;
+        } else {
+            let to = self.parent();
+            self.go(to, &mut out.cmds);
+        }
     }
 
     /// Typed text, for the group name.

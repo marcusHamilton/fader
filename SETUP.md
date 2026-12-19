@@ -95,10 +95,9 @@ Two groups to start: **Everything** (every app plus system sounds) and
 | Ctrl+Alt+R | Reload settings |
 
 Change them in the window: double-click a group (or **Edit groups** and pick
-one), click a key and press
-the new one. A bare key is taken from every app while Fader runs, so bare keys
-are limited to F keys, media keys, Pause and Scroll Lock; anything else needs
-Ctrl or Alt.
+one), click a key and press the new one. A bare key is taken from every app
+while Fader runs, so bare keys are limited to F keys, media keys, Pause and
+Scroll Lock; anything else needs Ctrl or Alt.
 
 Apps that start later join their group at its current level. Turn on **Set
 this level when an app opens** in a group to give it a fixed starting level.
