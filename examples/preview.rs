@@ -48,14 +48,14 @@ fn main() {
     let mixer = |mirror_on: bool| {
         Screen::Mixer(MixerView {
             output: "Headphones".into(),
-            channels: vec![
-                ChannelView {
+            groups: vec![
+                MixerGroup {
                     name: "Everything".into(),
                     detail: "Valorant, Chrome +2  ·  F7 F8".into(),
                     level: 0.65,
                     muted: false,
                 },
-                ChannelView {
+                MixerGroup {
                     name: "Discord".into(),
                     detail: "Discord  ·  Shift+F7 Shift+F8".into(),
                     level: 0.4,
@@ -115,7 +115,7 @@ fn main() {
         },
     });
     let hover_slider = Interaction {
-        hover: Some(Hit::Slider(Slot::Channel(0))),
+        hover: Some(Hit::Slider(Slot::Group(0))),
         dragging: None,
     };
     for (theme, tag) in [(Theme::DARK, "dark"), (Theme::LIGHT, "light")] {

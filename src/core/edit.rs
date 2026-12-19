@@ -1,7 +1,7 @@
 //! Changes made from the group editor, and writing the settings back out.
 //! Every edit goes through here so the file on disk always parses again.
 
-use crate::core::config::{Action, AppRule, Binding, Channel, Config, Target};
+use crate::core::config::{Action, AppRule, Binding, Config, Group, Target};
 use crate::core::hotkey::Hotkey;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,9 +22,9 @@ impl KeyKind {
     }
     fn action(self, c: usize) -> Action {
         match self {
-            KeyKind::Louder => Action::Up(Target::Channel(c)),
-            KeyKind::Quieter => Action::Down(Target::Channel(c)),
-            KeyKind::Mute => Action::ToggleMute(Target::Channel(c)),
+            KeyKind::Louder => Action::Up(Target::Group(c)),
+            KeyKind::Quieter => Action::Down(Target::Group(c)),
+            KeyKind::Mute => Action::ToggleMute(Target::Group(c)),
         }
     }
 }
@@ -41,6 +41,24 @@ pub enum Edit {
     SetStartAtLogin(bool),
     SetPopup(bool),
     SetAutoUpdate(bool),
+}
+
+impl Edit {
+    /// The group the edit is about, if it's about one.
+    fn group(&self) -> Option<usize> {
+        match *self {
+            Edit::Rename(g, _)
+            | Edit::AddApp(g, _)
+            | Edit::RemoveApp(g, _)
+            | Edit::SetStartLevel(g, _)
+            | Edit::SetKey(g, _, _)
+            | Edit::Delete(g) => Some(g),
+            Edit::AddGroup
+            | Edit::SetStartAtLogin(_)
+            | Edit::SetPopup(_)
+            | Edit::SetAutoUpdate(_) => None,
+        }
+    }
 }
 
 /// What the OS's own sounds are called.
@@ -71,22 +89,22 @@ pub fn rule_label(r: &AppRule) -> String {
     }
 }
 
-fn target_name(t: Target, channels: &[Channel]) -> String {
+fn target_name(t: Target, groups: &[Group]) -> String {
     match t {
-        Target::Channel(c) => channels.get(c).map(|c| c.name.clone()).unwrap_or_default(),
+        Target::Group(c) => groups.get(c).map(|c| c.name.clone()).unwrap_or_default(),
         Target::Mirror => "mirror".into(),
         Target::Master => "master".into(),
     }
 }
 
-pub fn action_text(actions: &[Action], channels: &[Channel]) -> String {
+pub fn action_text(actions: &[Action], groups: &[Group]) -> String {
     actions
         .iter()
         .map(|a| match *a {
-            Action::Up(t) => format!("up {}", target_name(t, channels)),
-            Action::Down(t) => format!("down {}", target_name(t, channels)),
-            Action::ToggleMute(t) => format!("mute {}", target_name(t, channels)),
-            Action::Set(t, v) => format!("set {} {v}", target_name(t, channels)),
+            Action::Up(t) => format!("up {}", target_name(t, groups)),
+            Action::Down(t) => format!("down {}", target_name(t, groups)),
+            Action::ToggleMute(t) => format!("mute {}", target_name(t, groups)),
+            Action::Set(t, v) => format!("set {} {v}", target_name(t, groups)),
             Action::ToggleMirror => "mirror".into(),
             Action::NextOutput => "output next".into(),
             Action::Reload => "reload".into(),
@@ -131,106 +149,40 @@ impl Config {
             .map(|b| b.hotkey)
     }
 
-    /// The hotkeys that touch channel `c`, for showing next to it.
+    /// The hotkeys that touch group `c`, for showing next to it.
     pub fn keys_mentioning(&self, c: usize) -> Vec<Hotkey> {
         self.bindings
             .iter()
-            .filter(|b| b.actions.iter().any(|a| matches!(a, Action::Up(Target::Channel(x)) | Action::Down(Target::Channel(x)) | Action::ToggleMute(Target::Channel(x)) | Action::Set(Target::Channel(x), _) if *x == c)))
+            .filter(|b| b.actions.iter().any(|a| a.touches_group(c)))
             .map(|b| b.hotkey)
             .collect()
     }
 
-    /// Applies one edit. Returns the channel to show afterwards, if any.
+    /// Applies one edit. Returns the group to show afterwards, if any.
     pub fn apply(&mut self, edit: Edit) -> Result<Option<usize>, String> {
-        let check = |cfg: &Config, c: usize| {
-            if c < cfg.channels.len() {
-                Ok(())
-            } else {
-                Err("That group is gone".to_string())
+        if let Some(g) = edit.group() {
+            if g >= self.groups.len() {
+                return Err("That group is gone".to_string());
             }
-        };
+        }
         match edit {
-            Edit::AddGroup => {
-                let mut name = "New group".to_string();
-                let mut n = 2;
-                while self.channel_index(&name).is_some() {
-                    name = format!("New group {n}");
-                    n += 1;
+            Edit::AddGroup => Ok(Some(self.add_group())),
+            Edit::Rename(g, name) => self.rename_group(g, &name).map(Some),
+            Edit::AddApp(g, rule) => Ok(Some(self.add_app(g, rule))),
+            Edit::RemoveApp(g, j) => {
+                if j < self.groups[g].apps.len() {
+                    self.groups[g].apps.remove(j);
                 }
-                self.channels.push(Channel {
-                    name,
-                    apps: Vec::new(),
-                    volume: None,
-                });
-                Ok(Some(self.channels.len() - 1))
+                Ok(Some(g))
             }
-            Edit::Rename(c, name) => {
-                check(self, c)?;
-                let name = name.trim().to_string();
-                if name.is_empty() {
-                    return Err("A group needs a name".into());
-                }
-                if name.contains(';') {
-                    return Err("Names can't contain ;".into());
-                }
-                if ["mirror", "master"]
-                    .iter()
-                    .any(|r| name.eq_ignore_ascii_case(r))
-                {
-                    return Err(format!("\"{name}\" is a built-in name"));
-                }
-                if self
-                    .channels
-                    .iter()
-                    .enumerate()
-                    .any(|(i, ch)| i != c && ch.name.eq_ignore_ascii_case(&name))
-                {
-                    return Err(format!("There's already a group called {name}"));
-                }
-                self.channels[c].name = name;
-                self.refresh_texts();
-                Ok(Some(c))
+            Edit::SetStartLevel(g, level) => {
+                self.groups[g].volume = level.map(|v| v.min(100));
+                Ok(Some(g))
             }
-            Edit::AddApp(c, rule) => {
-                check(self, c)?;
-                // An app lives in one group; adding it here moves it.
-                for (i, ch) in self.channels.iter_mut().enumerate() {
-                    if i != c {
-                        ch.apps.retain(|a| *a != rule);
-                    }
-                }
-                if !self.channels[c].apps.contains(&rule) {
-                    self.channels[c].apps.push(rule);
-                }
-                Ok(Some(c))
-            }
-            Edit::RemoveApp(c, j) => {
-                check(self, c)?;
-                if j < self.channels[c].apps.len() {
-                    self.channels[c].apps.remove(j);
-                }
-                Ok(Some(c))
-            }
-            Edit::SetStartLevel(c, v) => {
-                check(self, c)?;
-                self.channels[c].volume = v.map(|v| v.min(100));
-                Ok(Some(c))
-            }
-            Edit::SetKey(c, kind, key) => {
-                check(self, c)?;
-                let want = vec![kind.action(c)];
-                self.bindings.retain(|b| b.actions != want);
-                if let Some(h) = key {
-                    // A key does one job; taking it here frees it elsewhere.
-                    self.bindings.retain(|b| b.hotkey != h);
-                    self.bindings.push(Binding {
-                        hotkey: h,
-                        text: String::new(),
-                        actions: want,
-                    });
-                }
-                self.refresh_texts();
-                Ok(Some(c))
+            Edit::SetKey(g, kind, key) => Ok(Some(self.set_key(g, kind, key))),
+            Edit::Delete(g) => {
+                self.delete_group(g);
+                Ok(None)
             }
             Edit::SetStartAtLogin(on) => {
                 self.start_at_login = on;
@@ -244,41 +196,99 @@ impl Config {
                 self.updates.auto = on;
                 Ok(None)
             }
-            Edit::Delete(c) => {
-                check(self, c)?;
-                let touches = |a: &Action| matches!(a, Action::Up(Target::Channel(x)) | Action::Down(Target::Channel(x)) | Action::ToggleMute(Target::Channel(x)) | Action::Set(Target::Channel(x), _) if *x == c);
-                // A key that also does other things keeps doing those.
-                for b in &mut self.bindings {
-                    b.actions.retain(|a| !touches(a));
-                }
-                self.bindings.retain(|b| !b.actions.is_empty());
-                for b in &mut self.bindings {
-                    for a in &mut b.actions {
-                        let t = match a {
-                            Action::Up(t)
-                            | Action::Down(t)
-                            | Action::ToggleMute(t)
-                            | Action::Set(t, _) => t,
-                            _ => continue,
-                        };
-                        if let Target::Channel(x) = t {
-                            if *x > c {
-                                *x -= 1;
-                            }
-                        }
-                    }
-                }
-                self.channels.remove(c);
-                self.refresh_texts();
-                Ok(None)
-            }
         }
     }
 
+    /// A new empty group with a name no other group has.
+    fn add_group(&mut self) -> usize {
+        let name = (1..)
+            .map(|n| match n {
+                1 => "New group".to_string(),
+                n => format!("New group {n}"),
+            })
+            .find(|name| self.group_index(name).is_none())
+            .unwrap_or_default();
+        self.groups.push(Group {
+            name,
+            apps: Vec::new(),
+            volume: None,
+        });
+        self.groups.len() - 1
+    }
+
+    fn rename_group(&mut self, g: usize, name: &str) -> Result<usize, String> {
+        let name = name.trim().to_string();
+        if name.is_empty() {
+            return Err("A group needs a name".into());
+        }
+        if name.contains(';') {
+            return Err("Names can't contain ;".into());
+        }
+        if ["mirror", "master"]
+            .iter()
+            .any(|r| name.eq_ignore_ascii_case(r))
+        {
+            return Err(format!("\"{name}\" is a built-in name"));
+        }
+        let taken = self
+            .groups
+            .iter()
+            .enumerate()
+            .any(|(i, other)| i != g && other.name.eq_ignore_ascii_case(&name));
+        if taken {
+            return Err(format!("There's already a group called {name}"));
+        }
+        self.groups[g].name = name;
+        self.refresh_texts();
+        Ok(g)
+    }
+
+    /// An app lives in one group, so adding it here moves it.
+    fn add_app(&mut self, g: usize, rule: AppRule) -> usize {
+        for (i, other) in self.groups.iter_mut().enumerate() {
+            if i != g {
+                other.apps.retain(|a| *a != rule);
+            }
+        }
+        if !self.groups[g].apps.contains(&rule) {
+            self.groups[g].apps.push(rule);
+        }
+        g
+    }
+
+    /// A key does one job, so taking it here frees it elsewhere.
+    fn set_key(&mut self, g: usize, kind: KeyKind, key: Option<Hotkey>) -> usize {
+        let want = vec![kind.action(g)];
+        self.bindings.retain(|b| b.actions != want);
+        if let Some(hotkey) = key {
+            self.bindings.retain(|b| b.hotkey != hotkey);
+            self.bindings.push(Binding {
+                hotkey,
+                text: String::new(),
+                actions: want,
+            });
+        }
+        self.refresh_texts();
+        g
+    }
+
+    /// Removes a group. A key that also does other things keeps doing them.
+    fn delete_group(&mut self, g: usize) {
+        for binding in &mut self.bindings {
+            binding.actions.retain(|a| !a.touches_group(g));
+            for action in &mut binding.actions {
+                action.group_removed(g);
+            }
+        }
+        self.bindings.retain(|b| !b.actions.is_empty());
+        self.groups.remove(g);
+        self.refresh_texts();
+    }
+
     fn refresh_texts(&mut self) {
-        let channels = self.channels.clone();
+        let groups = self.groups.clone();
         for b in &mut self.bindings {
-            b.text = action_text(&b.actions, &channels);
+            b.text = action_text(&b.actions, &groups);
         }
     }
 
@@ -292,7 +302,7 @@ impl Config {
             "[general]\nstep = {}\nosd = {}\nstart_at_login = {}\n",
             self.step, self.osd, self.start_at_login
         ));
-        for c in &self.channels {
+        for c in &self.groups {
             o.push_str(&format!(
                 "\n[[group]]\nname = {}\napps = {}\n",
                 q(&c.name),
@@ -330,7 +340,7 @@ impl Config {
             o.push_str(&format!(
                 "{} = {}\n",
                 q(&b.hotkey.to_string()),
-                q(&action_text(&b.actions, &self.channels))
+                q(&action_text(&b.actions, &self.groups))
             ));
         }
         o
@@ -357,7 +367,7 @@ pub fn import_settings(text: &str) -> Result<Config, String> {
 
 /// A one-line summary of imported settings.
 pub fn describe(c: &Config) -> String {
-    let groups = c.channels.len();
+    let groups = c.groups.len();
     let keys = c.bindings.len();
     format!(
         "Imported {groups} group{} and {keys} hotkey{}.",
@@ -376,7 +386,7 @@ mod tests {
     }
 
     fn same(a: &Config, b: &Config) {
-        assert_eq!(a.channels, b.channels);
+        assert_eq!(a.groups, b.groups);
         assert_eq!(a.mirror, b.mirror);
         assert_eq!(a.routes, b.routes);
         assert_eq!(a.outputs, b.outputs);
@@ -417,9 +427,9 @@ mod tests {
     fn add_group_and_fill_it() {
         let mut c = cfg();
         let g = c.apply(Edit::AddGroup).unwrap().unwrap();
-        assert_eq!(c.channels[g].name, "New group");
+        assert_eq!(c.groups[g].name, "New group");
         let g2 = c.apply(Edit::AddGroup).unwrap().unwrap();
-        assert_eq!(c.channels[g2].name, "New group 2");
+        assert_eq!(c.groups[g2].name, "New group 2");
         c.apply(Edit::Rename(g, "Music".into())).unwrap();
         c.apply(Edit::AddApp(g, AppRule::Exe("spotify".into())))
             .unwrap();
@@ -433,7 +443,7 @@ mod tests {
         assert_eq!(c.key_for(g, KeyKind::Louder), Hotkey::parse("Alt+F8").ok());
         let back = Config::parse(&c.to_toml()).unwrap();
         same(&c, &back);
-        assert_eq!(back.channels[g].volume, Some(40));
+        assert_eq!(back.groups[g].volume, Some(40));
     }
 
     #[test]
@@ -451,12 +461,12 @@ mod tests {
             .unwrap();
         c.apply(Edit::AddApp(g, AppRule::Exe("discord".into())))
             .unwrap();
-        assert_eq!(c.channels[g].apps, vec![AppRule::Exe("discord".into())]);
-        let d = c.channel_index("Discord").unwrap();
-        assert!(c.channels[d].apps.is_empty());
+        assert_eq!(c.groups[g].apps, vec![AppRule::Exe("discord".into())]);
+        let d = c.group_index("Discord").unwrap();
+        assert!(c.groups[d].apps.is_empty());
         assert!(Config::parse(&c.to_toml()).is_ok(), "no app in two groups");
         c.apply(Edit::RemoveApp(g, 0)).unwrap();
-        assert!(c.channels[g].apps.is_empty());
+        assert!(c.groups[g].apps.is_empty());
     }
 
     #[test]
@@ -476,7 +486,7 @@ mod tests {
     #[test]
     fn keys_move_rather_than_clash() {
         let mut c = cfg();
-        let d = c.channel_index("Discord").unwrap();
+        let d = c.group_index("Discord").unwrap();
         let f8 = Hotkey::parse("F8").unwrap();
         c.apply(Edit::SetKey(d, KeyKind::Louder, Some(f8))).unwrap();
         assert_eq!(c.key_for(d, KeyKind::Louder), Some(f8));
@@ -498,7 +508,7 @@ mod tests {
         ))
         .unwrap();
         c.apply(Edit::Delete(0)).unwrap();
-        assert_eq!(c.channels[0].name, "Discord");
+        assert_eq!(c.groups[0].name, "Discord");
         let shift_f8 = c
             .bindings
             .iter()

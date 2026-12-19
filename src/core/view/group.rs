@@ -15,7 +15,7 @@ pub(super) fn layout_group(
 ) {
     let header = page_header(l, t, ui, &g.name);
     delete_button(l, g, t, ui, header);
-    let accent = channel_color(&g.name, g.index);
+    let accent = group_color(&g.name, g.index);
     let y = header.bottom() + 8.0;
     let y = section_label(l, t, y, "NAME");
     let y = name_field(l, g, t, ui, me, y, accent) + 16.0;

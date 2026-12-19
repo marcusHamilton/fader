@@ -1,5 +1,9 @@
 //! The window: opening it, building its screens and doing what it asks.
 use super::*;
+use crate::core::controller::percent;
+
+/// The file box's list of file types: name, then pattern.
+const SETTINGS_FILTER: &str = "Fader settings (*.toml)\0*.toml\0";
 
 impl App {
     pub(super) fn open_flyout(&mut self) {
@@ -146,159 +150,54 @@ impl App {
 
     /// Does what the window asked. Returns whether the window needs a fresh screen.
     pub(super) fn run_ui(&mut self, cmd: UiCmd) -> bool {
-        // The window may hold a group index from before a reload or delete.
-        let groups = self.settings.config.channels.len();
-        let stale = match &cmd {
-            UiCmd::SetLevel(Slot::Channel(c), _)
-            | UiCmd::EndDrag(Slot::Channel(c), _)
-            | UiCmd::ToggleMute(Slot::Channel(c))
-            | UiCmd::Wheel(Slot::Channel(c), _)
-            | UiCmd::AddAppMenu(c) => *c >= groups,
-            _ => false,
-        };
-        if stale {
+        if cmd
+            .group()
+            .is_some_and(|g| g >= self.settings.config.groups.len())
+        {
+            return true;
+        }
+        if let Some(action) = cmd.as_action() {
+            self.window_action(action);
             return true;
         }
         match cmd {
-            UiCmd::SetLevel(Slot::Channel(c), v) => {
-                if self.drag_sessions.as_ref().map(|(dc, _)| *dc) != Some(c) {
-                    let list = audio::sessions(&self.en, &mut self.names);
-                    let focused = self.front_exe(&list);
-                    let m = Matcher::new(&self.settings.config.channels);
-                    let hits: Vec<LiveSession> = list
-                        .into_iter()
-                        .filter(|s| m.channel_matches(c, &s.info, focused.as_deref()))
-                        .collect();
-                    self.drag_sessions = Some((c, hits));
-                }
-                let muted = self.levels.get(c).map(|l| l.1).unwrap_or(false);
-                if let Some((_, hits)) = &self.drag_sessions {
-                    for s in hits {
-                        s.set_level(v);
-                    }
-                }
-                if let Some(ch) = self.settings.config.channels.get(c).cloned() {
-                    self.levels.remember(&ch, c, v, muted);
-                }
-                if let Some(f) = &mut self.flyout {
-                    f.patch_level(Slot::Channel(c), v);
-                }
+            UiCmd::SetLevel(slot, level) => {
+                self.drag_level(slot, level);
                 false
             }
-            UiCmd::SetLevel(Slot::Mirror, v) => {
-                self.mirror_level = (v * 100.0).round() as u8;
-                self.apply_mirror_gain();
-                if let Some(f) = &mut self.flyout {
-                    f.patch_level(Slot::Mirror, v);
-                }
-                false
-            }
-            UiCmd::SetLevel(Slot::Start, v) => {
-                if let Some(f) = &mut self.flyout {
-                    f.patch_level(Slot::Start, v);
-                }
-                false
-            }
-            UiCmd::EndDrag(Slot::Start, v) => {
-                if let Some(Page::Group(c)) = self.flyout.as_ref().map(|f| f.ctl.page) {
-                    return self.edit(Edit::SetStartLevel(c, Some((v * 100.0).round() as u8)));
-                }
-                true
-            }
+            UiCmd::EndDrag(Slot::Start, level) => self.save_start_level(level),
             UiCmd::EndDrag(_, _) => {
                 self.drag_sessions = None;
                 true
             }
-            UiCmd::ToggleMute(Slot::Channel(c)) | UiCmd::Wheel(Slot::Channel(c), _) => {
-                let action = match cmd {
-                    UiCmd::Wheel(_, true) => Action::Up(Target::Channel(c)),
-                    UiCmd::Wheel(_, false) => Action::Down(Target::Channel(c)),
-                    _ => Action::ToggleMute(Target::Channel(c)),
-                };
-                let list = audio::sessions(&self.en, &mut self.names);
-                let focused = self.front_exe(&list);
-                self.channel_action(c, action, &list, focused.as_deref());
-                true
-            }
-            UiCmd::ToggleMute(_) | UiCmd::Wheel(_, _) => {
-                let action = match cmd {
-                    UiCmd::Wheel(_, true) => Action::Up(Target::Mirror),
-                    UiCmd::Wheel(_, false) => Action::Down(Target::Mirror),
-                    _ => Action::ToggleMute(Target::Mirror),
-                };
-                self.mirror_level_action(action);
-                true
-            }
             UiCmd::ToggleMirror => {
-                if self.mirror.is_some() {
-                    self.stop_mirror();
-                } else {
-                    self.start_mirror(true);
-                }
-                self.update_tip();
+                self.toggle_mirror();
                 true
             }
             UiCmd::OutputMenu => {
-                let devs = self.devices();
-                let default = audio::default_output_id(&self.en);
-                let items: Vec<MenuItem> = devs
-                    .iter()
-                    .enumerate()
-                    .map(|(i, d)| MenuItem::Item {
-                        id: CMD_DEVICE + i as u32,
-                        text: d.name.clone(),
-                        checked: Some(&d.id) == default.as_ref(),
-                        enabled: true,
-                    })
-                    .collect();
-                let owner = self.flyout.as_ref().map(|f| f.hwnd).unwrap_or(self.hwnd);
-                let id = ui::show_menu(owner, &items);
-                if id >= CMD_DEVICE {
-                    if let Some(d) = devs.get((id - CMD_DEVICE) as usize).cloned() {
-                        self.set_output(&d);
-                    }
-                }
+                self.output_menu();
                 true
             }
             UiCmd::OpenSettings => {
                 open_with("notepad.exe", &self.settings.path.display().to_string());
                 false
             }
-            UiCmd::AddAppMenu(c) => {
-                if let Some(rule) = self.pick_app(c) {
-                    return self.edit(Edit::AddApp(c, rule));
-                }
-                true
-            }
+            UiCmd::AddAppMenu(g) => match self.pick_app(g) {
+                Some(rule) => self.edit(Edit::AddApp(g, rule)),
+                None => true,
+            },
             UiCmd::Edit(e) => self.edit(e),
-            UiCmd::Picked(_, _) => true,
             UiCmd::UpdateAction => {
                 let next = self.updater.press(self.update_source());
                 self.update_next(next);
                 true
             }
             UiCmd::Export => {
-                let owner = self.flyout.as_ref().map(|f| f.hwnd).unwrap_or(self.hwnd);
-                if let Some(path) = ui::file_dialog(
-                    owner,
-                    "Fader settings (*.toml)\0*.toml\0",
-                    "Export Fader settings",
-                    Some("fader-settings.toml"),
-                ) {
-                    self.settings_notice = Some(self.export_to(&path));
-                }
+                self.export_dialog();
                 true
             }
             UiCmd::Import => {
-                let owner = self.flyout.as_ref().map(|f| f.hwnd).unwrap_or(self.hwnd);
-                if let Some(path) = ui::file_dialog(
-                    owner,
-                    "Fader settings (*.toml)\0*.toml\0",
-                    "Import Fader settings",
-                    None,
-                ) {
-                    self.settings_notice = Some(self.import_from(&path));
-                }
+                self.import_dialog();
                 true
             }
             UiCmd::Recording(on) => {
@@ -309,7 +208,132 @@ impl App {
                 }
                 true
             }
-            UiCmd::Refresh => true,
+            UiCmd::ToggleMute(_) | UiCmd::Wheel(_, _) | UiCmd::Picked(_, _) | UiCmd::Refresh => {
+                true
+            }
+        }
+    }
+
+    /// A mute click or wheel turn, done the way its hotkey would.
+    fn window_action(&mut self, action: Action) {
+        match action.target() {
+            Some(Target::Group(g)) => {
+                let list = audio::sessions(&self.en, &mut self.names);
+                let focused = self.front_exe(&list);
+                self.group_action(g, action, &list, focused.as_deref());
+            }
+            _ => {
+                // The window shows the new level itself, so no popup row.
+                let _row = self.mirror_level_action(action);
+            }
+        }
+    }
+
+    /// A slider moving. Levels change as it moves; nothing is saved yet.
+    fn drag_level(&mut self, slot: Slot, level: f32) {
+        match slot {
+            Slot::Group(g) => self.drag_group_level(g, level),
+            Slot::Mirror => {
+                self.mirror_level = percent(level);
+                self.apply_mirror_gain();
+            }
+            Slot::Start => {}
+        }
+        if let Some(f) = &mut self.flyout {
+            f.patch_level(slot, level);
+        }
+    }
+
+    /// Sets every app in group `g` to `level`. The apps are looked up once
+    /// per drag, not on every movement.
+    fn drag_group_level(&mut self, g: usize, level: f32) {
+        if self.drag_sessions.as_ref().map(|(dg, _)| *dg) != Some(g) {
+            let list = audio::sessions(&self.en, &mut self.names);
+            let focused = self.front_exe(&list);
+            let matcher = Matcher::new(&self.settings.config.groups);
+            let hits: Vec<LiveSession> = list
+                .into_iter()
+                .filter(|s| matcher.group_matches(g, &s.info, focused.as_deref()))
+                .collect();
+            self.drag_sessions = Some((g, hits));
+        }
+        if let Some((_, hits)) = &self.drag_sessions {
+            for session in hits {
+                session.set_level(level);
+            }
+        }
+        let muted = self.levels.get(g).is_some_and(|l| l.1);
+        if let Some(group) = self.settings.config.groups.get(g).cloned() {
+            self.levels.remember(&group, g, level, muted);
+        }
+    }
+
+    /// Saves where the start level slider was let go.
+    fn save_start_level(&mut self, level: f32) -> bool {
+        match self.flyout.as_ref().map(|f| f.ctl.page) {
+            Some(Page::Group(g)) => self.edit(Edit::SetStartLevel(g, Some(percent(level)))),
+            _ => true,
+        }
+    }
+
+    fn toggle_mirror(&mut self) {
+        if self.mirror.is_some() {
+            self.stop_mirror();
+        } else {
+            self.start_mirror(true);
+        }
+        self.update_tip();
+    }
+
+    /// The list of output devices, as a menu under the output button.
+    fn output_menu(&mut self) {
+        let devices = self.devices();
+        let default = audio::default_output_id(&self.en);
+        let items: Vec<MenuItem> = devices
+            .iter()
+            .enumerate()
+            .map(|(i, d)| MenuItem::Item {
+                id: CMD_DEVICE + i as u32,
+                text: d.name.clone(),
+                checked: Some(&d.id) == default.as_ref(),
+                enabled: true,
+            })
+            .collect();
+        let chosen = ui::show_menu(self.dialog_owner(), &items);
+        let device = chosen
+            .checked_sub(CMD_DEVICE)
+            .and_then(|i| devices.get(i as usize).cloned());
+        if let Some(device) = device {
+            self.set_output(&device);
+        }
+    }
+
+    /// The window a menu or file box belongs to: the mixer if it's open.
+    fn dialog_owner(&self) -> HWND {
+        self.flyout.as_ref().map_or(self.hwnd, |f| f.hwnd)
+    }
+
+    fn export_dialog(&mut self) {
+        let chosen = ui::file_dialog(
+            self.dialog_owner(),
+            SETTINGS_FILTER,
+            "Export Fader settings",
+            Some("fader-settings.toml"),
+        );
+        if let Some(path) = chosen {
+            self.settings_notice = Some(self.export_to(&path));
+        }
+    }
+
+    fn import_dialog(&mut self) {
+        let chosen = ui::file_dialog(
+            self.dialog_owner(),
+            SETTINGS_FILTER,
+            "Import Fader settings",
+            None,
+        );
+        if let Some(path) = chosen {
+            self.settings_notice = Some(self.import_from(&path));
         }
     }
 

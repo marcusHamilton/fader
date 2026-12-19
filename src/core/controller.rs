@@ -3,6 +3,7 @@
 //! the commands that come back, so the window behaves the same everywhere
 //! and the behaviour is tested once.
 
+use crate::core::config::{Action, Target};
 use crate::core::edit::{Edit, KeyKind};
 use crate::core::hotkey::Hotkey;
 use crate::core::view::{self, Hit, Interaction, Layout, Measure, Screen, Slot, Theme};
@@ -30,6 +31,42 @@ pub enum UiCmd {
     Recording(bool),
     /// The page or something on it changed; rebuild the screen.
     Refresh,
+}
+
+impl UiCmd {
+    /// The group the command is about, if any. The window can still hold a
+    /// group's number from before a reload or delete, so the app checks it.
+    pub fn group(&self) -> Option<usize> {
+        match *self {
+            UiCmd::SetLevel(Slot::Group(g), _)
+            | UiCmd::EndDrag(Slot::Group(g), _)
+            | UiCmd::ToggleMute(Slot::Group(g))
+            | UiCmd::Wheel(Slot::Group(g), _)
+            | UiCmd::AddAppMenu(g) => Some(g),
+            _ => None,
+        }
+    }
+
+    /// A mute click or wheel turn as the hotkey action that does the same.
+    pub fn as_action(&self) -> Option<Action> {
+        let (slot, action): (Slot, fn(Target) -> Action) = match *self {
+            UiCmd::ToggleMute(slot) => (slot, Action::ToggleMute),
+            UiCmd::Wheel(slot, true) => (slot, Action::Up),
+            UiCmd::Wheel(slot, false) => (slot, Action::Down),
+            _ => return None,
+        };
+        let target = match slot {
+            Slot::Group(g) => Target::Group(g),
+            Slot::Mirror => Target::Mirror,
+            Slot::Start => return None,
+        };
+        Some(action(target))
+    }
+}
+
+/// A slider position (0.0–1.0) as a whole percentage.
+pub fn percent(level: f32) -> u8 {
+    (level.clamp(0.0, 1.0) * 100.0).round() as u8
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,6 +144,21 @@ pub struct Controller {
     wheel: i32,
 }
 
+/// The command a click sends straight to the app, if that's all it does.
+fn command_for(hit: Hit) -> Option<UiCmd> {
+    Some(match hit {
+        Hit::Mute(slot) => UiCmd::ToggleMute(slot),
+        Hit::MirrorSwitch => UiCmd::ToggleMirror,
+        Hit::Output => UiCmd::OutputMenu,
+        Hit::OpenFile => UiCmd::OpenSettings,
+        Hit::Export => UiCmd::Export,
+        Hit::Import => UiCmd::Import,
+        Hit::UpdateAction => UiCmd::UpdateAction,
+        Hit::AddGroup => UiCmd::Edit(Edit::AddGroup),
+        _ => return None,
+    })
+}
+
 impl Controller {
     pub fn new(theme: Theme) -> Controller {
         Controller {
@@ -144,8 +196,8 @@ impl Controller {
     /// Moves one slider without rebuilding the whole screen, for smooth dragging.
     pub fn patch_level(&mut self, slot: Slot, v: f32, m: &dyn Measure) {
         match (&mut self.screen, slot) {
-            (Some(Screen::Mixer(mx)), Slot::Channel(c)) => {
-                if let Some(ch) = mx.channels.get_mut(c) {
+            (Some(Screen::Mixer(mx)), Slot::Group(c)) => {
+                if let Some(ch) = mx.groups.get_mut(c) {
                     ch.level = v;
                 }
             }
@@ -253,8 +305,19 @@ impl Controller {
 
     pub fn mouse_down(&mut self, x: f32, y: f32) -> Out {
         let mut out = Out::default();
-        let cmds = &mut out.cmds;
         let hit = self.hit(x, y);
+        self.leave_other_modes(hit, &mut out.cmds);
+        match hit {
+            Some(Hit::Slider(slot)) => self.start_drag(slot, x, &mut out),
+            Some(hit) => self.click(hit, &mut out.cmds),
+            None => out.cmds.push(UiCmd::Refresh),
+        }
+        out
+    }
+
+    /// Clicking anything else ends typing a name, confirming a delete and
+    /// recording a key.
+    fn leave_other_modes(&mut self, hit: Option<Hit>, cmds: &mut Vec<UiCmd>) {
         if hit != Some(Hit::NameField) {
             self.finish_editing(cmds);
         }
@@ -264,102 +327,111 @@ impl Controller {
         if !matches!(hit, Some(Hit::KeyChip(_))) && self.recording.take().is_some() {
             cmds.push(UiCmd::Recording(false));
         }
-        match hit {
-            Some(Hit::Slider(slot)) => {
-                if let Some(v) = self.layout.as_ref().and_then(|l| l.slider_value(slot, x)) {
-                    self.drag = Some((slot, v));
-                    self.ui.dragging = Some(slot);
-                    out.capture = Some(true);
-                    cmds.push(UiCmd::SetLevel(slot, v));
-                }
-            }
-            Some(Hit::Mute(slot)) => cmds.push(UiCmd::ToggleMute(slot)),
-            Some(Hit::MirrorSwitch) => cmds.push(UiCmd::ToggleMirror),
-            Some(Hit::Output) => cmds.push(UiCmd::OutputMenu),
-            Some(Hit::Settings) => self.go(Page::Settings, cmds),
-            Some(Hit::OpenFile) => cmds.push(UiCmd::OpenSettings),
-            Some(Hit::Export) => cmds.push(UiCmd::Export),
-            Some(Hit::Import) => cmds.push(UiCmd::Import),
-            Some(Hit::StartupSwitch) => {
-                if let Some(Screen::Settings(v)) = &self.screen {
-                    cmds.push(UiCmd::Edit(Edit::SetStartAtLogin(!v.start_at_login)));
-                }
-            }
-            Some(Hit::UpdateAction) => cmds.push(UiCmd::UpdateAction),
-            Some(Hit::AutoUpdateSwitch) => {
-                if let Some(Screen::Settings(v)) = &self.screen {
-                    cmds.push(UiCmd::Edit(Edit::SetAutoUpdate(!v.updates.auto)));
-                }
-            }
-            Some(Hit::PopupSwitch) => {
-                if let Some(Screen::Settings(v)) = &self.screen {
-                    cmds.push(UiCmd::Edit(Edit::SetPopup(!v.popup)));
-                }
-            }
-            Some(Hit::EditGroups) => self.go(Page::Groups, cmds),
-            Some(Hit::Back) => {
-                let to = self.parent();
-                self.go(to, cmds);
-            }
-            Some(Hit::Pick(i)) => {
-                if let Page::Picker(p) = self.page {
-                    cmds.push(UiCmd::Picked(p, i));
-                    self.go(p.parent(), cmds);
-                }
-            }
-            Some(Hit::AddGroup) => cmds.push(UiCmd::Edit(Edit::AddGroup)),
-            Some(Hit::OpenGroup(i)) => self.go(Page::Group(i), cmds),
-            Some(Hit::NameField) => {
-                if self.editing_name.is_none() {
-                    if let Some(Screen::Group(g)) = &self.screen {
-                        self.editing_name = Some(g.name.clone());
-                    }
-                }
-                cmds.push(UiCmd::Refresh);
-            }
-            Some(Hit::RemoveApp(j)) => {
-                if let Page::Group(c) = self.page {
-                    cmds.push(UiCmd::Edit(Edit::RemoveApp(c, j)));
-                }
-            }
-            Some(Hit::AddApp) => {
-                if let Page::Group(c) = self.page {
-                    cmds.push(UiCmd::AddAppMenu(c));
-                }
-            }
-            Some(Hit::StartSwitch) => {
-                if let (Page::Group(c), Some(Screen::Group(g))) = (self.page, &self.screen) {
-                    let v = if g.start.is_some() { None } else { Some(50) };
-                    cmds.push(UiCmd::Edit(Edit::SetStartLevel(c, v)));
-                }
-            }
-            Some(Hit::KeyChip(k)) => {
-                if self.recording == Some(k) {
-                    self.recording = None;
-                    cmds.push(UiCmd::Recording(false));
-                } else {
-                    if self.recording.is_none() {
-                        cmds.push(UiCmd::Recording(true));
-                    }
-                    self.recording = Some(k);
-                    self.error = None;
-                }
-                cmds.push(UiCmd::Refresh);
-            }
-            Some(Hit::DeleteGroup) => {
-                if self.confirm_delete {
-                    if let Page::Group(c) = self.page {
-                        cmds.push(UiCmd::Edit(Edit::Delete(c)));
-                        self.go(Page::Groups, cmds);
-                    }
-                } else {
-                    self.confirm_delete = true;
-                    cmds.push(UiCmd::Refresh);
-                }
-            }
-            Some(Hit::Card(_)) | None => cmds.push(UiCmd::Refresh),
+    }
+
+    fn start_drag(&mut self, slot: Slot, x: f32, out: &mut Out) {
+        let Some(v) = self.layout.as_ref().and_then(|l| l.slider_value(slot, x)) else {
+            return;
+        };
+        self.drag = Some((slot, v));
+        self.ui.dragging = Some(slot);
+        out.capture = Some(true);
+        out.cmds.push(UiCmd::SetLevel(slot, v));
+    }
+
+    fn click(&mut self, hit: Hit, cmds: &mut Vec<UiCmd>) {
+        if let Some(cmd) = command_for(hit) {
+            cmds.push(cmd);
+        } else if let Some(edit) = self.switch_flip(hit) {
+            cmds.push(UiCmd::Edit(edit));
+        } else if let Some(page) = self.page_for(hit) {
+            self.go(page, cmds);
+        } else {
+            self.click_on_group_page(hit, cmds);
         }
-        out
+    }
+
+    /// The edit a switch makes when clicked: the opposite of what it shows.
+    fn switch_flip(&self, hit: Hit) -> Option<Edit> {
+        match (hit, &self.screen) {
+            (Hit::StartupSwitch, Some(Screen::Settings(v))) => {
+                Some(Edit::SetStartAtLogin(!v.start_at_login))
+            }
+            (Hit::AutoUpdateSwitch, Some(Screen::Settings(v))) => {
+                Some(Edit::SetAutoUpdate(!v.updates.auto))
+            }
+            (Hit::PopupSwitch, Some(Screen::Settings(v))) => Some(Edit::SetPopup(!v.popup)),
+            (Hit::StartSwitch, Some(Screen::Group(g))) => {
+                let Page::Group(index) = self.page else {
+                    return None;
+                };
+                let level = if g.start.is_some() { None } else { Some(50) };
+                Some(Edit::SetStartLevel(index, level))
+            }
+            _ => None,
+        }
+    }
+
+    /// The page a navigation click leads to.
+    fn page_for(&self, hit: Hit) -> Option<Page> {
+        match hit {
+            Hit::Settings => Some(Page::Settings),
+            Hit::EditGroups => Some(Page::Groups),
+            Hit::OpenGroup(i) => Some(Page::Group(i)),
+            Hit::Back => Some(self.parent()),
+            _ => None,
+        }
+    }
+
+    fn click_on_group_page(&mut self, hit: Hit, cmds: &mut Vec<UiCmd>) {
+        match (hit, self.page) {
+            (Hit::Pick(i), Page::Picker(picker)) => {
+                cmds.push(UiCmd::Picked(picker, i));
+                self.go(picker.parent(), cmds);
+            }
+            (Hit::NameField, _) => self.start_editing_name(cmds),
+            (Hit::RemoveApp(j), Page::Group(g)) => cmds.push(UiCmd::Edit(Edit::RemoveApp(g, j))),
+            (Hit::AddApp, Page::Group(g)) => cmds.push(UiCmd::AddAppMenu(g)),
+            (Hit::KeyChip(kind), _) => self.toggle_recording(kind, cmds),
+            (Hit::DeleteGroup, Page::Group(g)) => self.delete_clicked(g, cmds),
+            (Hit::Card(_), _) => cmds.push(UiCmd::Refresh),
+            _ => {}
+        }
+    }
+
+    fn start_editing_name(&mut self, cmds: &mut Vec<UiCmd>) {
+        if self.editing_name.is_none() {
+            if let Some(Screen::Group(g)) = &self.screen {
+                self.editing_name = Some(g.name.clone());
+            }
+        }
+        cmds.push(UiCmd::Refresh);
+    }
+
+    /// Clicking a key starts recording it; clicking it again stops.
+    fn toggle_recording(&mut self, kind: KeyKind, cmds: &mut Vec<UiCmd>) {
+        if self.recording == Some(kind) {
+            self.recording = None;
+            cmds.push(UiCmd::Recording(false));
+        } else {
+            if self.recording.is_none() {
+                cmds.push(UiCmd::Recording(true));
+            }
+            self.recording = Some(kind);
+            self.error = None;
+        }
+        cmds.push(UiCmd::Refresh);
+    }
+
+    /// The first click asks to confirm; the second deletes the group.
+    fn delete_clicked(&mut self, group: usize, cmds: &mut Vec<UiCmd>) {
+        if self.confirm_delete {
+            cmds.push(UiCmd::Edit(Edit::Delete(group)));
+            self.go(Page::Groups, cmds);
+        } else {
+            self.confirm_delete = true;
+            cmds.push(UiCmd::Refresh);
+        }
     }
 
     pub fn mouse_up(&mut self) -> Out {
@@ -492,7 +564,7 @@ mod tests {
     fn mixer_screen() -> Screen {
         Screen::Mixer(MixerView {
             output: "Headphones".into(),
-            channels: vec![ChannelView {
+            groups: vec![MixerGroup {
                 name: "Everything".into(),
                 detail: String::new(),
                 level: 0.5,
@@ -620,27 +692,27 @@ mod tests {
     #[test]
     fn slider_drag() {
         let mut c = ctl(mixer_screen(), Page::Mixer);
-        let t = c.layout.as_ref().unwrap().track(Slot::Channel(0)).unwrap();
+        let t = c.layout.as_ref().unwrap().track(Slot::Group(0)).unwrap();
         let out = c.mouse_down(t.x + t.w * 0.25, t.center_y());
         assert_eq!(out.capture, Some(true));
         assert!(
-            matches!(out.cmds[0], UiCmd::SetLevel(Slot::Channel(0), v) if (v - 0.25).abs() < 0.01)
+            matches!(out.cmds[0], UiCmd::SetLevel(Slot::Group(0), v) if (v - 0.25).abs() < 0.01)
         );
         let out = c.mouse_move(t.x + t.w * 2.0, t.center_y() + 80.0, &Approx);
         assert_eq!(
             out.cmds,
-            vec![UiCmd::SetLevel(Slot::Channel(0), 1.0)],
+            vec![UiCmd::SetLevel(Slot::Group(0), 1.0)],
             "dragging past the end and off the track still works"
         );
         let out = c.mouse_up();
         assert_eq!(out.capture, Some(false));
-        assert_eq!(out.cmds, vec![UiCmd::EndDrag(Slot::Channel(0), 1.0)]);
+        assert_eq!(out.cmds, vec![UiCmd::EndDrag(Slot::Group(0), 1.0)]);
     }
 
     #[test]
     fn wheel_steps_per_notch() {
         let mut c = ctl(mixer_screen(), Page::Mixer);
-        let t = c.layout.as_ref().unwrap().track(Slot::Channel(0)).unwrap();
+        let t = c.layout.as_ref().unwrap().track(Slot::Group(0)).unwrap();
         let (x, y) = (t.x + 10.0, t.center_y());
         let mut steps = 0;
         for _ in 0..12 {
@@ -649,7 +721,7 @@ mod tests {
         assert_eq!(steps, 3, "360 units of touchpad scroll = 3 notches");
         assert_eq!(
             c.wheel(x, y, -120).cmds,
-            vec![UiCmd::Wheel(Slot::Channel(0), false)]
+            vec![UiCmd::Wheel(Slot::Group(0), false)]
         );
     }
 
@@ -716,5 +788,33 @@ mod tests {
             Page::Mixer,
             "Esc on the output list goes to the mixer"
         );
+    }
+
+    #[test]
+    fn mute_clicks_and_wheel_turns_act_like_hotkeys() {
+        use crate::core::config::{Action, Target};
+        assert_eq!(
+            UiCmd::Wheel(Slot::Group(1), true).as_action(),
+            Some(Action::Up(Target::Group(1)))
+        );
+        assert_eq!(
+            UiCmd::Wheel(Slot::Mirror, false).as_action(),
+            Some(Action::Down(Target::Mirror))
+        );
+        assert_eq!(
+            UiCmd::ToggleMute(Slot::Group(0)).as_action(),
+            Some(Action::ToggleMute(Target::Group(0)))
+        );
+        assert_eq!(UiCmd::Wheel(Slot::Start, true).as_action(), None);
+        assert_eq!(UiCmd::Refresh.as_action(), None);
+    }
+
+    #[test]
+    fn commands_name_the_group_they_change() {
+        assert_eq!(UiCmd::SetLevel(Slot::Group(2), 0.5).group(), Some(2));
+        assert_eq!(UiCmd::AddAppMenu(4).group(), Some(4));
+        assert_eq!(UiCmd::SetLevel(Slot::Mirror, 0.5).group(), None);
+        assert_eq!(percent(0.456), 46);
+        assert_eq!(percent(1.7), 100);
     }
 }

@@ -63,17 +63,17 @@ impl App {
         let mut sessions: Option<(Vec<LiveSession>, Option<String>)> = None;
         for action in &binding.actions {
             match *action {
-                Action::Up(Target::Channel(c))
-                | Action::Down(Target::Channel(c))
-                | Action::ToggleMute(Target::Channel(c))
-                | Action::Set(Target::Channel(c), _) => {
+                Action::Up(Target::Group(c))
+                | Action::Down(Target::Group(c))
+                | Action::ToggleMute(Target::Group(c))
+                | Action::Set(Target::Group(c), _) => {
                     // Read what's playing once per key press.
                     let (list, focused) = sessions.get_or_insert_with(|| {
                         let list = audio::sessions(&self.en, &mut self.names);
                         let focused = self.front_exe(&list);
                         (list, focused)
                     });
-                    rows.push(self.channel_action(c, *action, list, focused.as_deref()));
+                    rows.push(self.group_action(c, *action, list, focused.as_deref()));
                 }
                 Action::Up(Target::Master)
                 | Action::Down(Target::Master)
@@ -131,7 +131,7 @@ impl App {
         self.refresh_flyout();
     }
 
-    pub(super) fn channel_action(
+    pub(super) fn group_action(
         &mut self,
         c: usize,
         action: Action,
@@ -140,7 +140,7 @@ impl App {
     ) -> OsdRow {
         let playing = Self::playing(list);
         let config = &self.settings.config;
-        let plan = match screens::channel_plan(config, &self.levels, c, action, &playing, focused) {
+        let plan = match screens::group_plan(config, &self.levels, c, action, &playing, focused) {
             Ok(p) => p,
             Err(label) => {
                 return OsdRow {
@@ -158,8 +158,8 @@ impl App {
                 list[i].set_mute(plan.mute);
             }
         }
-        if let Some(channel) = config.channels.get(c).cloned() {
-            self.levels.remember(&channel, c, plan.level, plan.mute);
+        if let Some(group) = config.groups.get(c).cloned() {
+            self.levels.remember(&group, c, plan.level, plan.mute);
         }
         OsdRow {
             value: level_text(plan.level, plan.mute),

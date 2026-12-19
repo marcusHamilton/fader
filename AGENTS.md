@@ -72,7 +72,7 @@ Habits that keep it there:
 - Width is 360 DIP. Cards are rounded 10, buttons are pills, 12 DIP padding,
   8 DIP gaps. Use the theme's colours, never literals, except `DANGER`
   and `ON_ACCENT`.
-- One accent colour per group (`channel_color`), Discord blurple for Discord.
+- One accent colour per group (`group_color`), Discord blurple for Discord.
 - Words: plain, short, sentence case. Say what a control does ("Update
   automatically"), not how ("Enable auto-update daemon"). Errors say what
   happened and what to do next.

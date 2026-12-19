@@ -93,16 +93,16 @@ impl App {
         let mut cache: Option<(Vec<Stream>, Option<String>)> = None;
         for action in actions {
             let line = match *action {
-                Action::Up(Target::Channel(c))
-                | Action::Down(Target::Channel(c))
-                | Action::ToggleMute(Target::Channel(c))
-                | Action::Set(Target::Channel(c), _) => {
+                Action::Up(Target::Group(c))
+                | Action::Down(Target::Group(c))
+                | Action::ToggleMute(Target::Group(c))
+                | Action::Set(Target::Group(c), _) => {
                     let (list, focused) = cache.get_or_insert_with(|| {
                         let list = self.streams();
                         let focused = self.front_exe(&list);
                         (list, focused)
                     });
-                    self.channel_action(c, *action, list, focused.as_deref())
+                    self.group_action(c, *action, list, focused.as_deref())
                 }
                 Action::Up(Target::Master)
                 | Action::Down(Target::Master)
@@ -150,7 +150,7 @@ impl App {
             .join("; ")
     }
 
-    pub(super) fn channel_action(
+    pub(super) fn group_action(
         &mut self,
         c: usize,
         action: Action,
@@ -159,7 +159,7 @@ impl App {
     ) -> (String, String, Option<f32>) {
         let playing = Self::playing(list);
         let config = &self.settings.config;
-        let plan = match screens::channel_plan(config, &self.levels, c, action, &playing, focused) {
+        let plan = match screens::group_plan(config, &self.levels, c, action, &playing, focused) {
             Ok(p) => p,
             Err(label) => return (label, "Not playing".into(), None),
         };
@@ -176,8 +176,8 @@ impl App {
             .collect();
         pulse::set_streams(&changes);
         let (label, level, mute) = (plan.label, plan.level, plan.mute);
-        if let Some(channel) = config.channels.get(c).cloned() {
-            self.levels.remember(&channel, c, level, mute);
+        if let Some(group) = config.groups.get(c).cloned() {
+            self.levels.remember(&group, c, level, mute);
         }
         (label, level_text(level, mute), Some(level))
     }

@@ -110,7 +110,7 @@ fn backup_card(l: &mut Layout, v: &SettingsView, t: &Theme, ui: &Interaction, y:
             color: if msg.error {
                 DANGER
             } else {
-                channel_color("", 0)
+                group_color("", 0)
             },
             align: Align::Left,
         });
@@ -172,7 +172,7 @@ fn switch_row(
 ) {
     title_and_detail(l, t, row, row.w - SWITCH_ROOM, words, t.text2);
     let switch_at = Rect::new(row.right() - 58.0, row.center_y() - 11.0, 42.0, 22.0);
-    toggle(l, t, ui, switch_at, on, channel_color("", 0), hit);
+    toggle(l, t, ui, switch_at, on, group_color("", 0), hit);
     l.hits.push((row, hit));
 }
 
@@ -199,7 +199,7 @@ fn outlined_button(l: &mut Layout, t: &Theme, ui: &Interaction, r: Rect, label: 
 /// A tinted pill in the accent colour that fills in on hover.
 fn accent_button(l: &mut Layout, t: &Theme, ui: &Interaction, r: Rect, label: &str, hit: Hit) {
     let hovered = ui.hover == Some(hit);
-    let accent = channel_color("", 0);
+    let accent = group_color("", 0);
     let tint = accent.with_alpha(if t.dark { 60 } else { 36 });
     l.prims.push(Prim::Rect {
         r,

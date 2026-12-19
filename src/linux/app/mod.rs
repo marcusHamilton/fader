@@ -8,7 +8,7 @@ use crate::core::controller::{Page, Pick, UiCmd};
 use crate::core::devices::{next_in_cycle, pick_device};
 use crate::core::edit::{rule_label, Edit};
 use crate::core::hotkey::Hotkey;
-use crate::core::mixer::{is_shell_app, ChannelLevels, Matcher};
+use crate::core::mixer::{is_shell_app, GroupLevels, Matcher};
 use crate::core::screens::{self, apply_action, level_text, Playing};
 use crate::core::settings::SettingsFile;
 use crate::core::update;
@@ -21,7 +21,7 @@ use crate::linux::window::{desktop_theme, UiWindow};
 use crate::linux::x11::{exe_of, X11};
 use crate::skia::Fonts;
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
@@ -74,7 +74,7 @@ enum Choice {
 
 struct App {
     settings: SettingsFile,
-    levels: ChannelLevels,
+    levels: GroupLevels,
     /// Streams already given their group's start level.
     seen: HashSet<u32>,
     /// Streams moved by a route, and where to.
@@ -208,7 +208,7 @@ impl App {
         let mut app = App {
             mirror_level: settings.config.mirror.volume,
             settings,
-            levels: ChannelLevels::default(),
+            levels: GroupLevels::default(),
             seen: HashSet::new(),
             routed: HashMap::new(),
             front: None,
@@ -268,19 +268,19 @@ impl App {
         let next = self.updater.poll(self.update_source());
         self.update_next(next);
         let list = self.streams();
-        let m = Matcher::new(&self.settings.config.channels);
+        let m = Matcher::new(&self.settings.config.groups);
         let present: HashSet<u32> = list.iter().map(|s| s.index).collect();
         for s in &list {
             if self.seen.insert(s.index) {
-                if let Some(c) = m.named_channel(&s.info) {
-                    let channel = &self.settings.config.channels[c];
-                    if let Some((level, muted)) = self.levels.start_level(channel, c) {
+                if let Some(c) = m.named_group(&s.info) {
+                    let group = &self.settings.config.groups[c];
+                    if let Some((level, muted)) = self.levels.start_level(group, c) {
                         let _ = pulse::set_stream_level(s.index, level);
                         let _ = pulse::set_stream_mute(s.index, muted);
                         log(format!(
                             "{} started; joined {} at {}%",
                             s.info.exe,
-                            channel.name,
+                            group.name,
                             (level * 100.0).round()
                         ));
                     }
@@ -382,12 +382,10 @@ impl App {
                 self.reload();
                 "ok".into()
             }
-            "do" => {
-                match crate::core::config::parse_actions(rest, &self.settings.config.channels) {
-                    Ok(actions) => self.run_actions(&actions),
-                    Err(e) => format!("error: {e}"),
-                }
-            }
+            "do" => match crate::core::config::parse_actions(rest, &self.settings.config.groups) {
+                Ok(actions) => self.run_actions(&actions),
+                Err(e) => format!("error: {e}"),
+            },
             _ => format!("error: unknown command \"{verb}\""),
         }
     }

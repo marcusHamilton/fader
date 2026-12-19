@@ -14,6 +14,22 @@ pub struct Said {
     pub code: i32,
 }
 
+impl Said {
+    /// Prints the text and gives the exit code.
+    pub fn print(self) -> i32 {
+        println!("{}", self.text);
+        self.code
+    }
+}
+
+/// For `--export` or `--import` given no file.
+pub fn needs_file(command: &str) -> Said {
+    Said {
+        text: format!("Give a file, e.g. fader {command} fader-settings.toml"),
+        code: 2,
+    }
+}
+
 fn ok(text: impl Into<String>) -> Said {
     Said {
         text: text.into(),
@@ -43,7 +59,7 @@ pub fn check(path: &Path) -> Said {
             let mut out = format!(
                 "{} is fine: {}, {}.",
                 path.display(),
-                n(c.channels.len(), "group", "groups"),
+                n(c.groups.len(), "group", "groups"),
                 n(c.bindings.len(), "hotkey", "hotkeys")
             );
             for b in &c.bindings {
@@ -56,14 +72,14 @@ pub fn check(path: &Path) -> Said {
 
 /// `--apps`: what's playing, its level and its groups.
 pub fn apps(config: &Config, playing: &[Playing]) -> Said {
-    let m = Matcher::new(&config.channels);
+    let m = Matcher::new(&config.groups);
     let mut out = String::new();
     for p in playing {
         let groups: Vec<&str> = config
-            .channels
+            .groups
             .iter()
             .enumerate()
-            .filter(|(i, _)| m.channel_matches(*i, &p.info, Some(&p.info.exe)))
+            .filter(|(i, _)| m.group_matches(*i, &p.info, Some(&p.info.exe)))
             .map(|(_, c)| c.name.as_str())
             .collect();
         let name = if p.info.system {

@@ -23,11 +23,11 @@ pub(super) fn layout_mixer(
     });
     output_button(l, &view.output, t, ui, me, header);
     let mut y = header.bottom() + 10.0;
-    for (i, group) in view.channels.iter().enumerate() {
+    for (i, group) in view.groups.iter().enumerate() {
         let card = Rect::new(PAD, y, WIDTH - 2.0 * PAD, CARD_H);
         let c = SliderCard {
-            slot: Slot::Channel(i),
-            accent: channel_color(&group.name, i),
+            slot: Slot::Group(i),
+            accent: group_color(&group.name, i),
             name: &group.name,
             detail: &group.detail,
             level: group.level,

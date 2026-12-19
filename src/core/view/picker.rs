@@ -69,7 +69,7 @@ fn pick_row(l: &mut Layout, t: &Theme, ui: &Interaction, row: Rect, item: &PickI
             cx: row.right() - 24.0,
             cy: row.center_y(),
             radius: 5.0,
-            fill: channel_color("", 0),
+            fill: group_color("", 0),
             stroke: None,
         });
     }

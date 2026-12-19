@@ -7,7 +7,7 @@ use windows::Win32::Foundation::{
     CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, LPARAM, WPARAM,
 };
 use windows::Win32::System::Threading::CreateMutexW;
-use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW};
+use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW, WM_CLOSE};
 
 /// How long a freshly updated Fader waits for the old one to exit.
 const HANDOVER_TRIES: u32 = 50;
@@ -65,6 +65,20 @@ pub fn open_running_copy() {
     unsafe {
         if let Ok(window) = FindWindowW(w!("FaderMain"), None) {
             let _ = PostMessageW(Some(window), WM_OPEN_WINDOW, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+/// Asks the running Fader to close. False if none is running.
+pub fn close_running_copy() -> bool {
+    // SAFETY: a static class name; the message carries no pointers.
+    unsafe {
+        match FindWindowW(w!("FaderMain"), None) {
+            Ok(window) => {
+                let _ = PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0));
+                true
+            }
+            Err(_) => false,
         }
     }
 }

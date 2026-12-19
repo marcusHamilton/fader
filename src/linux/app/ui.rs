@@ -1,5 +1,6 @@
 //! The window: opening it, building its screens and doing what it asks.
 use super::*;
+use crate::core::controller::percent;
 
 impl App {
     pub(super) fn open_window(&mut self, el: &ActiveEventLoop) {
@@ -141,14 +142,14 @@ impl App {
                 let here = self
                     .settings
                     .config
-                    .channels
+                    .groups
                     .get(c)
                     .map(|ch| ch.apps.clone())
                     .unwrap_or_default();
                 let owner_of = |rule: &AppRule| {
                     self.settings
                         .config
-                        .channels
+                        .groups
                         .iter()
                         .enumerate()
                         .find(|(i, ch)| *i != c && ch.apps.contains(rule))
@@ -203,93 +204,31 @@ impl App {
         }
     }
 
-    /// Does what the window asked.
+    /// Does what the window asked. Returns whether the window needs a fresh screen.
     pub(super) fn run_ui(&mut self, cmd: UiCmd) -> bool {
-        // The window may hold a group index from before a reload or delete.
-        let groups = self.settings.config.channels.len();
-        let stale = match &cmd {
-            UiCmd::SetLevel(Slot::Channel(c), _)
-            | UiCmd::EndDrag(Slot::Channel(c), _)
-            | UiCmd::ToggleMute(Slot::Channel(c))
-            | UiCmd::Wheel(Slot::Channel(c), _)
-            | UiCmd::AddAppMenu(c) => *c >= groups,
-            _ => false,
-        };
-        if stale {
+        if cmd
+            .group()
+            .is_some_and(|g| g >= self.settings.config.groups.len())
+        {
+            return true;
+        }
+        if let Some(action) = cmd.as_action() {
+            self.window_action(action);
             return true;
         }
         match cmd {
-            UiCmd::SetLevel(Slot::Channel(c), v) => {
-                if self.drag.as_ref().map(|(dc, _)| *dc) != Some(c) {
-                    let list = self.streams();
-                    let focused = self.front_exe(&list);
-                    let playing = Self::playing(&list);
-                    let hits = screens::channel_hits(
-                        &self.settings.config,
-                        c,
-                        &playing,
-                        focused.as_deref(),
-                    );
-                    self.drag = Some((c, hits.iter().map(|&i| list[i].index).collect()));
-                }
-                if let Some((_, idx)) = &self.drag {
-                    for &i in idx {
-                        let _ = pulse::set_stream_level(i, v);
-                    }
-                }
-                let muted = self.levels.get(c).map(|l| l.1).unwrap_or(false);
-                if let Some(ch) = self.settings.config.channels.get(c).cloned() {
-                    self.levels.remember(&ch, c, v, muted);
-                }
-                if let (Some(w), Some(f)) = (&mut self.win, &self.fonts) {
-                    w.patch_level(Slot::Channel(c), v, f);
-                }
+            UiCmd::SetLevel(slot, level) => {
+                self.drag_level(slot, level);
                 false
             }
-            UiCmd::SetLevel(Slot::Mirror, v) => {
-                self.mirror_level = (v * 100.0).round() as u8;
-                self.apply_mirror_level();
-                if let (Some(w), Some(f)) = (&mut self.win, &self.fonts) {
-                    w.patch_level(Slot::Mirror, v, f);
-                }
-                false
-            }
-            UiCmd::SetLevel(Slot::Start, v) => {
-                if let (Some(w), Some(f)) = (&mut self.win, &self.fonts) {
-                    w.patch_level(Slot::Start, v, f);
-                }
-                false
-            }
-            UiCmd::EndDrag(Slot::Start, v) => {
-                if let Some(Page::Group(c)) = self.win.as_ref().map(|w| w.ctl.page) {
-                    self.edit(Edit::SetStartLevel(c, Some((v * 100.0).round() as u8)));
+            UiCmd::EndDrag(Slot::Start, level) => {
+                if let Some(Page::Group(g)) = self.win.as_ref().map(|w| w.ctl.page) {
+                    self.edit(Edit::SetStartLevel(g, Some(percent(level))));
                 }
                 true
             }
             UiCmd::EndDrag(_, _) => {
                 self.drag = None;
-                true
-            }
-            UiCmd::ToggleMute(slot) | UiCmd::Wheel(slot, _) => {
-                let target = match slot {
-                    Slot::Channel(c) => Target::Channel(c),
-                    _ => Target::Mirror,
-                };
-                let action = match cmd {
-                    UiCmd::Wheel(_, true) => Action::Up(target),
-                    UiCmd::Wheel(_, false) => Action::Down(target),
-                    _ => Action::ToggleMute(target),
-                };
-                match target {
-                    Target::Channel(c) => {
-                        let list = self.streams();
-                        let focused = self.front_exe(&list);
-                        self.channel_action(c, action, &list, focused.as_deref());
-                    }
-                    _ => {
-                        self.mirror_action(action);
-                    }
-                }
                 true
             }
             UiCmd::ToggleMirror => {
@@ -301,29 +240,15 @@ impl App {
                 true
             }
             UiCmd::OutputMenu => {
-                if let Some(w) = &mut self.win {
-                    for c in w.ctl.open_picker(Pick::Output) {
-                        self.run_ui(c);
-                    }
-                }
+                self.open_picker(Pick::Output);
                 true
             }
-            UiCmd::AddAppMenu(c) => {
-                if let Some(w) = &mut self.win {
-                    for c in w.ctl.open_picker(Pick::App(c)) {
-                        self.run_ui(c);
-                    }
-                }
+            UiCmd::AddAppMenu(g) => {
+                self.open_picker(Pick::App(g));
                 true
             }
-            UiCmd::Picked(p, i) => {
-                match (p, self.choices.get(i).cloned()) {
-                    (Pick::Output, Some(Choice::Device(name))) => {
-                        self.set_output(&name);
-                    }
-                    (Pick::App(c), Some(Choice::Rule(rule))) => self.edit(Edit::AddApp(c, rule)),
-                    _ => {}
-                }
+            UiCmd::Picked(pick, i) => {
+                self.picked(pick, i);
                 true
             }
             UiCmd::OpenSettings => {
@@ -343,6 +268,7 @@ impl App {
                 false
             }
             UiCmd::Recording(on) => {
+                // While a new key is being pressed, hotkeys mustn't fire.
                 if on {
                     self.release_keys();
                 } else if !self.grabbed {
@@ -355,7 +281,80 @@ impl App {
                 self.update_next(next);
                 true
             }
-            UiCmd::Refresh => true,
+            UiCmd::ToggleMute(_) | UiCmd::Wheel(_, _) | UiCmd::Refresh => true,
+        }
+    }
+
+    /// A mute click or wheel turn, done the way its hotkey would.
+    fn window_action(&mut self, action: Action) {
+        match action.target() {
+            Some(Target::Group(g)) => {
+                let list = self.streams();
+                let focused = self.front_exe(&list);
+                self.group_action(g, action, &list, focused.as_deref());
+            }
+            _ => {
+                // The window shows the new level itself, so no popup.
+                let _shown = self.mirror_action(action);
+            }
+        }
+    }
+
+    /// A slider moving. Levels change as it moves; nothing is saved yet.
+    fn drag_level(&mut self, slot: Slot, level: f32) {
+        match slot {
+            Slot::Group(g) => self.drag_group_level(g, level),
+            Slot::Mirror => {
+                self.mirror_level = percent(level);
+                self.apply_mirror_level();
+            }
+            Slot::Start => {}
+        }
+        if let (Some(w), Some(f)) = (&mut self.win, &self.fonts) {
+            w.patch_level(slot, level, f);
+        }
+    }
+
+    /// Sets every app in group `g` to `level`. The streams are looked up
+    /// once per drag, not on every movement.
+    fn drag_group_level(&mut self, g: usize, level: f32) {
+        if self.drag.as_ref().map(|(dg, _)| *dg) != Some(g) {
+            let list = self.streams();
+            let focused = self.front_exe(&list);
+            let playing = Self::playing(&list);
+            let hits = screens::group_hits(&self.settings.config, g, &playing, focused.as_deref());
+            self.drag = Some((g, hits.iter().map(|&i| list[i].index).collect()));
+        }
+        if let Some((_, streams)) = &self.drag {
+            for &stream in streams {
+                let _ = pulse::set_stream_level(stream, level);
+            }
+        }
+        let muted = self.levels.get(g).is_some_and(|l| l.1);
+        if let Some(group) = self.settings.config.groups.get(g).cloned() {
+            self.levels.remember(&group, g, level, muted);
+        }
+    }
+
+    /// Opens a list page in the window and does what opening it asks.
+    fn open_picker(&mut self, pick: Pick) {
+        let Some(w) = &mut self.win else {
+            return;
+        };
+        for cmd in w.ctl.open_picker(pick) {
+            self.run_ui(cmd);
+        }
+    }
+
+    /// Something was chosen on a list page.
+    fn picked(&mut self, pick: Pick, i: usize) {
+        match (pick, self.choices.get(i).cloned()) {
+            (Pick::Output, Some(Choice::Device(name))) => {
+                // The window shows the new output, so its popup text isn't needed.
+                let _shown = self.set_output(&name);
+            }
+            (Pick::App(g), Some(Choice::Rule(rule))) => self.edit(Edit::AddApp(g, rule)),
+            _ => {}
         }
     }
 

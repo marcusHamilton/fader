@@ -44,7 +44,7 @@ pub(super) fn layout_groups(
 fn new_group_button(l: &mut Layout, t: &Theme, ui: &Interaction, header: Rect) {
     let r = Rect::new(header.right() - 78.0, header.y + 2.0, 78.0, 32.0);
     let hovered = ui.hover == Some(Hit::AddGroup);
-    let accent = channel_color("", 0);
+    let accent = group_color("", 0);
     let tint = accent.with_alpha(if t.dark { 60 } else { 36 });
     l.prims.push(Prim::Rect {
         r,
@@ -97,7 +97,7 @@ fn group_row(
     let hit = Hit::OpenGroup(index);
     let hovered = ui.hover == Some(hit);
     card_box(l, t, card, if hovered { t.card_hover } else { t.card });
-    let accent = channel_color(&group.name, index);
+    let accent = group_color(&group.name, index);
     badge(
         l,
         card.x + 30.0,

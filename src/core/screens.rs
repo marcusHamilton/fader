@@ -5,9 +5,9 @@
 use crate::core::config::{Action, AppRule, Config};
 use crate::core::controller::Controller;
 use crate::core::edit::{rule_label, KeyKind};
-use crate::core::mixer::{step_level, ChannelLevels, Matcher, SessionInfo};
+use crate::core::mixer::{step_level, GroupLevels, Matcher, SessionInfo};
 use crate::core::view::{
-    pretty_app, summarize_apps, ChannelView, GroupEditView, GroupSummary, MirrorView, MixerView,
+    pretty_app, summarize_apps, GroupEditView, GroupSummary, MirrorView, MixerGroup, MixerView,
     Notice, SettingsView, Slot, UpdatesView,
 };
 
@@ -19,34 +19,34 @@ pub struct Playing {
     pub muted: bool,
 }
 
-/// Which of `playing` belong to channel `c`.
-pub fn channel_hits(
+/// Which of `playing` belong to group `c`.
+pub fn group_hits(
     config: &Config,
     c: usize,
     playing: &[Playing],
     focused: Option<&str>,
 ) -> Vec<usize> {
-    if c >= config.channels.len() {
+    if c >= config.groups.len() {
         return Vec::new();
     }
-    let m = Matcher::new(&config.channels);
+    let m = Matcher::new(&config.groups);
     playing
         .iter()
         .enumerate()
-        .filter(|(_, p)| m.channel_matches(c, &p.info, focused))
+        .filter(|(_, p)| m.group_matches(c, &p.info, focused))
         .map(|(i, _)| i)
         .collect()
 }
 
-/// A channel's level: what a hotkey last set it to, otherwise its first app's.
-pub fn channel_level(
+/// A group's level: what a hotkey last set it to, otherwise its first app's.
+pub fn group_level(
     config: &Config,
-    levels: &ChannelLevels,
+    levels: &GroupLevels,
     c: usize,
     playing: &[Playing],
     hits: &[usize],
 ) -> Option<(f32, bool)> {
-    let focused_rule = config.channels.get(c)?.apps.contains(&AppRule::Focused);
+    let focused_rule = config.groups.get(c)?.apps.contains(&AppRule::Focused);
     levels
         .get(c)
         .filter(|_| !focused_rule)
@@ -66,7 +66,7 @@ pub fn apply_action(action: Action, (cur, muted): (f32, bool), step: u8) -> (f32
 /// What a level action does to one group: which apps it reaches and where
 /// they end up.
 #[derive(Debug, Clone, PartialEq)]
-pub struct ChannelPlan {
+pub struct GroupPlan {
     /// "Discord", or "Game (eldenring)" for the window in front.
     pub label: String,
     /// Indexes into the playing list.
@@ -77,29 +77,29 @@ pub struct ChannelPlan {
 
 /// Plans a hotkey, wheel or mute on group `c`. `Err` holds the label when
 /// nothing in the group is playing, or the group no longer exists.
-pub fn channel_plan(
+pub fn group_plan(
     config: &Config,
-    levels: &ChannelLevels,
+    levels: &GroupLevels,
     c: usize,
     action: Action,
     playing: &[Playing],
     focused: Option<&str>,
-) -> Result<ChannelPlan, String> {
-    let Some(channel) = config.channels.get(c) else {
+) -> Result<GroupPlan, String> {
+    let Some(group) = config.groups.get(c) else {
         return Err(String::new());
     };
-    let hits = channel_hits(config, c, playing, focused);
-    let mut label = channel.name.clone();
-    if channel.apps.contains(&AppRule::Focused) {
+    let hits = group_hits(config, c, playing, focused);
+    let mut label = group.name.clone();
+    if group.apps.contains(&AppRule::Focused) {
         if let Some(&i) = hits.first() {
-            label = format!("{} ({})", channel.name, pretty_app(&playing[i].info.exe));
+            label = format!("{} ({})", group.name, pretty_app(&playing[i].info.exe));
         }
     }
-    let Some(cur) = channel_level(config, levels, c, playing, &hits) else {
+    let Some(cur) = group_level(config, levels, c, playing, &hits) else {
         return Err(label);
     };
     let (level, mute) = apply_action(action, cur, config.step);
-    Ok(ChannelPlan {
+    Ok(GroupPlan {
         label,
         hits,
         level,
@@ -123,16 +123,16 @@ pub fn key_label(config: &Config, c: usize, kind: KeyKind) -> Option<String> {
 /// The mixer page. `system_label` is what the OS's own sounds are called.
 pub fn mixer_view(
     config: &Config,
-    levels: &ChannelLevels,
+    levels: &GroupLevels,
     playing: &[Playing],
     focused: Option<&str>,
     output: String,
     mirror: MirrorView,
     system_label: &str,
 ) -> MixerView {
-    let mut channels = Vec::new();
-    for (c, ch) in config.channels.iter().enumerate() {
-        let hits = channel_hits(config, c, playing, focused);
+    let mut groups = Vec::new();
+    for (c, ch) in config.groups.iter().enumerate() {
+        let hits = group_hits(config, c, playing, focused);
         let mut names: Vec<String> = Vec::new();
         for &i in &hits {
             let p = &playing[i];
@@ -145,7 +145,7 @@ pub fn mixer_view(
                 names.push(n);
             }
         }
-        let (level, muted) = channel_level(config, levels, c, playing, &hits)
+        let (level, muted) = group_level(config, levels, c, playing, &hits)
             .or(ch.volume.map(|v| (v as f32 / 100.0, false)))
             .unwrap_or((1.0, false));
         let mut detail = summarize_apps(&names);
@@ -156,7 +156,7 @@ pub fn mixer_view(
         if !keys.is_empty() {
             detail = format!("{detail}  ·  {}", keys.join(" "));
         }
-        channels.push(ChannelView {
+        groups.push(MixerGroup {
             name: ch.name.clone(),
             detail,
             level,
@@ -165,14 +165,14 @@ pub fn mixer_view(
     }
     MixerView {
         output,
-        channels,
+        groups,
         mirror,
     }
 }
 
 pub fn groups_view(config: &Config) -> Vec<GroupSummary> {
     config
-        .channels
+        .groups
         .iter()
         .enumerate()
         .map(|(c, ch)| GroupSummary {
@@ -193,9 +193,9 @@ pub fn groups_view(config: &Config) -> Vec<GroupSummary> {
         .collect()
 }
 
-/// The group editor for channel `c`, with the window's typing and recording state.
+/// The group editor for group `c`, with the window's typing and recording state.
 pub fn group_view(config: &Config, c: usize, ctl: &Controller) -> Option<GroupEditView> {
-    let ch = config.channels.get(c)?;
+    let ch = config.groups.get(c)?;
     let start = match ctl.drag {
         Some((Slot::Start, v)) => Some(v),
         _ => ch.volume.map(|v| v as f32 / 100.0),
@@ -241,26 +241,19 @@ mod tests {
     #[test]
     fn a_plan_for_a_group_that_is_gone_or_silent() {
         let c = Config::parse(DEFAULT_CONFIG).unwrap();
-        let levels = ChannelLevels::default();
-        let up = Action::Up(Target::Channel(0));
+        let levels = GroupLevels::default();
+        let up = Action::Up(Target::Group(0));
         assert_eq!(
-            channel_plan(&c, &levels, 9, up, &[], None),
+            group_plan(&c, &levels, 9, up, &[], None),
             Err(String::new())
         );
         assert_eq!(
-            channel_plan(&c, &levels, 1, up, &[], None),
+            group_plan(&c, &levels, 1, up, &[], None),
             Err("Discord".into())
         );
         let playing = vec![p("discord", 0.5)];
-        let plan = channel_plan(
-            &c,
-            &levels,
-            1,
-            Action::Up(Target::Channel(1)),
-            &playing,
-            None,
-        )
-        .unwrap();
+        let plan =
+            group_plan(&c, &levels, 1, Action::Up(Target::Group(1)), &playing, None).unwrap();
         assert_eq!((plan.hits, plan.level, plan.mute), (vec![0], 0.55, false));
         assert_eq!(level_text(0.55, false), "55%");
         assert_eq!(level_text(0.55, true), "Muted");
@@ -305,34 +298,34 @@ mod tests {
         };
         let v = mixer_view(
             &c,
-            &ChannelLevels::default(),
+            &GroupLevels::default(),
             &playing,
             None,
             "Headphones".into(),
             mirror,
             "System sounds",
         );
-        assert_eq!(v.channels[0].detail, "Chrome, Spotify +1  ·  F7 F8");
-        assert_eq!(v.channels[0].level, 0.3);
-        assert_eq!(v.channels[1].detail, "Discord  ·  Shift+F7 Shift+F8");
+        assert_eq!(v.groups[0].detail, "Chrome, Spotify +1  ·  F7 F8");
+        assert_eq!(v.groups[0].level, 0.3);
+        assert_eq!(v.groups[1].detail, "Discord  ·  Shift+F7 Shift+F8");
     }
 
     #[test]
     fn remembered_level_wins() {
         let c = Config::parse(DEFAULT_CONFIG).unwrap();
-        let mut levels = ChannelLevels::default();
-        levels.remember(&c.channels[0], 0, 0.8, true);
+        let mut levels = GroupLevels::default();
+        levels.remember(&c.groups[0], 0, 0.8, true);
         let playing = vec![p("chrome", 0.3)];
-        let hits = channel_hits(&c, 0, &playing, None);
+        let hits = group_hits(&c, 0, &playing, None);
         assert_eq!(
-            channel_level(&c, &levels, 0, &playing, &hits),
+            group_level(&c, &levels, 0, &playing, &hits),
             Some((0.8, true))
         );
     }
 
     #[test]
     fn hotkey_actions_step_set_and_mute() {
-        let t = Target::Channel(0);
+        let t = Target::Group(0);
         assert_eq!(
             apply_action(Action::Up(t), (0.47, true), 5),
             (0.5, false),

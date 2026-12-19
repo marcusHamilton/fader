@@ -6,7 +6,7 @@ use crate::core::config::{Action, Target};
 use crate::core::devices::{next_in_cycle, pick_device, DeviceInfo};
 use crate::core::edit::{rule_label, Edit};
 use crate::core::hotkey::Hotkey;
-use crate::core::mixer::{ChannelLevels, Matcher};
+use crate::core::mixer::{GroupLevels, Matcher};
 use crate::core::screens::{self, apply_action, level_text, Playing};
 use crate::core::settings::SettingsFile;
 use crate::core::update;
@@ -19,7 +19,7 @@ use crate::win::update as win_update;
 use crate::win::util::{config_path, data_dir, log, pcwstr, wide};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Media::Audio::IMMDeviceEnumerator;
@@ -33,10 +33,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, FindWindowW, GetMessageW, KillTimer,
-    PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetTimer,
-    TranslateMessage, CS_DBLCLKS, MSG, SW_SHOWNORMAL, WINDOW_EX_STYLE, WM_CLOSE, WM_DESTROY,
-    WM_HOTKEY, WM_LBUTTONDBLCLK, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_OVERLAPPED,
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, KillTimer, PostMessageW,
+    PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetTimer, TranslateMessage,
+    CS_DBLCLKS, MSG, SW_SHOWNORMAL, WINDOW_EX_STYLE, WM_DESTROY, WM_HOTKEY, WM_LBUTTONDBLCLK,
+    WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_OVERLAPPED,
 };
 
 mod actions;
@@ -92,7 +92,7 @@ struct App {
     en: IMMDeviceEnumerator,
     names: NameCache,
     seen: HashSet<String>,
-    levels: ChannelLevels,
+    levels: GroupLevels,
     routing: Option<PerAppRouting>,
     /// pid -> (exe, device id) for apps sent to a set device.
     routed: HashMap<u32, (String, String)>,
@@ -310,7 +310,7 @@ impl App {
             en,
             names: NameCache::default(),
             seen: HashSet::new(),
-            levels: ChannelLevels::default(),
+            levels: GroupLevels::default(),
             routing: None,
             routed: HashMap::new(),
             routing_failed: false,
@@ -461,20 +461,20 @@ impl App {
         let next = self.updater.poll(self.update_source());
         self.update_next(next);
         let list = audio::sessions(&self.en, &mut self.names);
-        let m = Matcher::new(&self.settings.config.channels);
+        let m = Matcher::new(&self.settings.config.groups);
         let mut present = HashSet::new();
         for s in &list {
             present.insert(s.key.clone());
             if self.seen.insert(s.key.clone()) {
-                if let Some(c) = m.named_channel(&s.info) {
-                    let channel = &self.settings.config.channels[c];
-                    if let Some((level, muted)) = self.levels.start_level(channel, c) {
+                if let Some(c) = m.named_group(&s.info) {
+                    let group = &self.settings.config.groups[c];
+                    if let Some((level, muted)) = self.levels.start_level(group, c) {
                         s.set_level(level);
                         s.set_mute(muted);
                         log(format!(
                             "{} started; joined {} at {}%{}",
                             s.info.exe,
-                            channel.name,
+                            group.name,
                             (level * 100.0).round(),
                             if muted { " (muted)" } else { "" }
                         ));

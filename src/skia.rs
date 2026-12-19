@@ -460,7 +460,7 @@ mod tests {
     fn mixer() -> Screen {
         Screen::Mixer(MixerView {
             output: "Headphones".into(),
-            channels: vec![ChannelView {
+            groups: vec![MixerGroup {
                 name: "Everything".into(),
                 detail: "Chrome".into(),
                 level: 0.5,

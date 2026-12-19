@@ -63,8 +63,8 @@ impl Theme {
     };
 }
 
-/// Each channel gets its own colour, used for its badge and its slider.
-pub fn channel_color(name: &str, index: usize) -> Color {
+/// Each group gets its own colour, used for its badge and its slider.
+pub fn group_color(name: &str, index: usize) -> Color {
     let n = name.to_ascii_lowercase();
     if n.contains("discord") || n.contains("chat") || n.contains("voice") {
         return Color::hex(0x5865F2);

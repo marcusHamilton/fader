@@ -3,14 +3,14 @@ use super::*;
 fn view(mirror_on: bool) -> MixerView {
     MixerView {
         output: "Headphones".into(),
-        channels: vec![
-            ChannelView {
+        groups: vec![
+            MixerGroup {
                 name: "Everything".into(),
                 detail: "Chrome, Spotify +2".into(),
                 level: 0.7,
                 muted: false,
             },
-            ChannelView {
+            MixerGroup {
                 name: "Discord".into(),
                 detail: "Discord".into(),
                 level: 0.4,
@@ -70,7 +70,7 @@ fn the_window_grows_with_its_groups() {
     let b = lay(&mixer(true));
     assert!(b.height > a.height, "the dual output slider adds height");
     let mut v = view(false);
-    v.channels.pop();
+    v.groups.pop();
     assert!(lay(&Screen::Mixer(v)).height < a.height);
     assert_eq!(a.width, WIDTH);
 }
@@ -78,7 +78,7 @@ fn the_window_grows_with_its_groups() {
 #[test]
 fn sliders_hit_and_map_to_levels() {
     let l = lay(&mixer(true));
-    for slot in [Slot::Channel(0), Slot::Channel(1), Slot::Mirror] {
+    for slot in [Slot::Group(0), Slot::Group(1), Slot::Mirror] {
         let t = l.track(slot).unwrap();
         assert_eq!(
             l.hit(t.x + t.w / 2.0, t.center_y()),
@@ -109,9 +109,9 @@ fn every_mixer_button_can_be_clicked() {
         Hit::Settings,
         Hit::EditGroups,
         Hit::MirrorSwitch,
-        Hit::Mute(Slot::Channel(0)),
-        Hit::Mute(Slot::Channel(1)),
-        Hit::Card(Slot::Channel(1)),
+        Hit::Mute(Slot::Group(0)),
+        Hit::Mute(Slot::Group(1)),
+        Hit::Card(Slot::Group(1)),
     ] {
         assert!(find(&l, h).is_some(), "{h:?} can't be clicked");
     }
@@ -289,8 +289,8 @@ fn app_names_read_nicely() {
 
 #[test]
 fn each_group_keeps_its_own_colour() {
-    assert_eq!(channel_color("Discord", 1), Color::hex(0x5865F2));
-    assert_ne!(channel_color("Everything", 0), channel_color("Music", 2));
+    assert_eq!(group_color("Discord", 1), Color::hex(0x5865F2));
+    assert_ne!(group_color("Everything", 0), group_color("Music", 2));
 }
 
 fn picker(items: Vec<PickItem>) -> Screen {

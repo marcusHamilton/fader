@@ -3,7 +3,7 @@
 use super::*;
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct ChannelView {
+pub struct MixerGroup {
     pub name: String,
     /// Who's in it right now, e.g. "Chrome, Spotify +2" or "Nothing playing".
     pub detail: String,
@@ -23,7 +23,7 @@ pub struct MirrorView {
 #[derive(Debug, Clone, PartialEq)]
 pub struct MixerView {
     pub output: String,
-    pub channels: Vec<ChannelView>,
+    pub groups: Vec<MixerGroup>,
     pub mirror: MirrorView,
 }
 

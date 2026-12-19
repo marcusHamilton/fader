@@ -81,7 +81,7 @@ impl SettingsFile {
                 if self.config.key_for(*c, *kind) != Some(*h) {
                     notice = Some(format!(
                         "{h} was set to \"{}\"; it does this now.",
-                        action_text(&b.actions, &self.config.channels)
+                        action_text(&b.actions, &self.config.groups)
                     ));
                 }
             }
@@ -154,7 +154,7 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let (mut s, err) = SettingsFile::open(path.clone());
         assert!(err.is_none());
-        assert_eq!(s.config.channels.len(), 2);
+        assert_eq!(s.config.groups.len(), 2);
         s.save_edit(Edit::SetPopup(false)).unwrap();
         assert!(!SettingsFile::open(path.clone()).0.config.osd);
         let backup = std::fs::read_to_string(path.with_file_name(BACKUP_NAME)).unwrap();

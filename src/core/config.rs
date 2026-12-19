@@ -1,4 +1,4 @@
-//! The config file: what channels exist, which apps belong to them, the
+//! The config file: what groups exist, which apps belong to them, the
 //! dual-output setup and the hotkeys. Parsed from TOML and checked up front,
 //! so mistakes show as one clear message instead of odd behaviour later.
 
@@ -16,7 +16,7 @@ pub struct Config {
     pub osd: bool,
     /// Start Fader in the background when you sign in.
     pub start_at_login: bool,
-    pub channels: Vec<Channel>,
+    pub groups: Vec<Group>,
     pub mirror: MirrorConfig,
     pub routes: Vec<Route>,
     pub outputs: Vec<String>,
@@ -34,10 +34,10 @@ pub struct UpdateConfig {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct Channel {
+pub struct Group {
     pub name: String,
     pub apps: Vec<AppRule>,
-    /// If set, apps in this channel are put at this level when they first make sound.
+    /// If set, apps in this group are put at this level when they first make sound.
     pub volume: Option<u8>,
 }
 
@@ -47,7 +47,7 @@ pub enum AppRule {
     Exe(String),
     /// Whatever app owns the window in front (your game, while you play it).
     Focused,
-    /// Every app not named in any channel.
+    /// Every app not named in any group.
     Other,
     /// Windows' own sounds.
     System,
@@ -61,7 +61,7 @@ impl Default for Config {
             step: default_step(),
             osd: true,
             start_at_login: false,
-            channels: Vec::new(),
+            groups: Vec::new(),
             mirror: MirrorConfig {
                 enabled: false,
                 from: default_from(),
@@ -102,7 +102,7 @@ pub struct Binding {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Target {
-    Channel(usize),
+    Group(usize),
     /// The second output's own level.
     Mirror,
     /// The Windows master volume of the default device (moves every app, Discord too).
@@ -125,6 +125,36 @@ impl Action {
     pub fn repeats(&self) -> bool {
         matches!(self, Action::Up(_) | Action::Down(_))
     }
+
+    /// What the action changes, if it changes a level.
+    pub fn target(&self) -> Option<Target> {
+        match *self {
+            Action::Up(t) | Action::Down(t) | Action::ToggleMute(t) | Action::Set(t, _) => Some(t),
+            Action::ToggleMirror | Action::NextOutput | Action::Reload => None,
+        }
+    }
+
+    fn target_mut(&mut self) -> Option<&mut Target> {
+        match self {
+            Action::Up(t) | Action::Down(t) | Action::ToggleMute(t) | Action::Set(t, _) => Some(t),
+            Action::ToggleMirror | Action::NextOutput | Action::Reload => None,
+        }
+    }
+
+    /// Whether the action changes group `index`.
+    pub fn touches_group(&self, index: usize) -> bool {
+        self.target() == Some(Target::Group(index))
+    }
+
+    /// Keeps the action pointing at the same group after group `removed` is
+    /// deleted, which moves every later group up one place.
+    pub fn group_removed(&mut self, removed: usize) {
+        if let Some(Target::Group(i)) = self.target_mut() {
+            if *i > removed {
+                *i -= 1;
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -141,9 +171,9 @@ impl fmt::Display for ConfigError {
 struct Raw {
     #[serde(default)]
     general: RawGeneral,
-    /// `[[group]]`; `[[channel]]` from earlier versions still works.
-    #[serde(default, alias = "group")]
-    channel: Vec<RawChannel>,
+    /// `[[group]]`. Earlier versions called it `[[channel]]`.
+    #[serde(default, alias = "channel")]
+    group: Vec<RawGroup>,
     #[serde(default)]
     mirror: RawMirror,
     #[serde(default)]
@@ -202,7 +232,7 @@ fn yes() -> bool {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RawChannel {
+struct RawGroup {
     name: String,
     apps: Vec<String>,
     volume: Option<u8>,
@@ -255,162 +285,22 @@ impl Config {
     pub fn parse(text: &str) -> Result<Config, ConfigError> {
         let raw: Raw = toml::from_str(text)
             .map_err(|e| ConfigError(vec![e.to_string().trim().to_string()]))?;
-        let mut errors = Vec::new();
-
-        if raw.general.step == 0 || raw.general.step > 50 {
-            errors.push(format!(
-                "general.step is {}, but it has to be between 1 and 50",
-                raw.general.step
-            ));
-        }
-
-        let mut channels = Vec::new();
-        for c in raw.channel {
-            let name = c.name.trim().to_string();
-            if name.is_empty() {
-                errors.push("A channel has an empty name".into());
-                continue;
-            }
-            if ["mirror", "master"]
-                .iter()
-                .any(|r| name.eq_ignore_ascii_case(r))
-            {
-                errors.push(format!(
-                    "\"{name}\" is a built-in name (mirror is the second output, master the Windows volume), so a channel can't use it"
-                ));
-            }
-            if channels
-                .iter()
-                .any(|x: &Channel| x.name.eq_ignore_ascii_case(&name))
-            {
-                errors.push(format!("There are two channels named \"{name}\""));
-            }
-            if name.contains(';') {
-                errors.push(format!(
-                    "Channel \"{name}\" has a ; in its name, which hotkeys use to join actions"
-                ));
-            }
-            if let Some(v) = c.volume {
-                if v > 100 {
-                    errors.push(format!(
-                        "Channel \"{name}\" has volume {v}, but the most is 100"
-                    ));
-                }
-            }
-            let mut apps = Vec::new();
-            for a in &c.apps {
-                match a.trim().to_ascii_lowercase().as_str() {
-                    "@focused" | "@game" => apps.push(AppRule::Focused),
-                    "@other" | "@everything-else" => apps.push(AppRule::Other),
-                    "@system" => apps.push(AppRule::System),
-                    s if s.starts_with('@') => errors.push(format!("Channel \"{name}\" uses \"{a}\"; the special names are @focused, @other and @system")),
-                    "" => errors.push(format!("Channel \"{name}\" has an empty app name")),
-                    _ => apps.push(AppRule::Exe(normalize_exe(a))),
-                }
-            }
-            channels.push(Channel {
-                name,
-                apps,
-                volume: c.volume,
-            });
-        }
-        // An app can only belong to one channel, or two hotkeys would fight over it.
-        let mut seen: BTreeMap<String, &str> = BTreeMap::new();
-        for c in &channels {
-            for a in &c.apps {
-                if let AppRule::Exe(e) = a {
-                    if let Some(prev) = seen.insert(e.clone(), &c.name) {
-                        if prev != c.name {
-                            errors
-                                .push(format!("{e}.exe is in both \"{prev}\" and \"{}\"", c.name));
-                        }
-                    }
-                }
-            }
-        }
-
-        if raw.mirror.volume > 100 {
-            errors.push(format!(
-                "mirror.volume is {}, but the most is 100",
-                raw.mirror.volume
-            ));
-        }
-        if raw.mirror.enabled && raw.mirror.to.trim().is_empty() {
-            errors.push("mirror is enabled but mirror.to doesn't name the second device".into());
-        }
-        if !raw.mirror.to.trim().is_empty()
-            && raw
-                .mirror
-                .to
-                .trim()
-                .eq_ignore_ascii_case(raw.mirror.from.trim())
-        {
-            errors.push("mirror.from and mirror.to are the same device, which would loop the sound back on itself".into());
-        }
-
-        let mut routes = Vec::new();
-        for r in raw.route {
-            if r.app.trim().is_empty() || r.device.trim().is_empty() {
-                errors.push("A [[route]] needs both app and device".into());
-                continue;
-            }
-            routes.push(Route {
-                app: normalize_exe(&r.app),
-                device: r.device.trim().to_string(),
-            });
-        }
-
-        let mut bindings = Vec::new();
-        for (key, action_text) in &raw.hotkeys {
-            let hotkey = match Hotkey::parse(key) {
-                Ok(h) => h,
-                Err(e) => {
-                    errors.push(format!("Hotkey {e}"));
-                    continue;
-                }
-            };
-            if !hotkey.safe_to_take() {
-                errors.push(format!(
-                    "{hotkey} alone would stop you typing it anywhere while Fader runs. Add Ctrl or Alt, or use an F key"
-                ));
-                continue;
-            }
-            if bindings.iter().any(|b: &Binding| b.hotkey == hotkey) {
-                errors.push(format!("{hotkey} is set twice"));
-                continue;
-            }
-            match parse_actions(action_text, &channels) {
-                Ok(actions) => bindings.push(Binding {
-                    hotkey,
-                    text: action_text.trim().to_string(),
-                    actions,
-                }),
-                Err(e) => errors.push(format!("{key}: {e}")),
-            }
-        }
-
-        let repo = raw.updates.repo.trim().to_string();
-        let repo_ok = repo.is_empty()
-            || (repo.split('/').count() == 2
-                && repo.split('/').all(|p| {
-                    !p.is_empty()
-                        && p.chars()
-                            .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
-                }));
-        if !repo_ok {
-            errors.push(format!(
-                "updates.repo is \"{repo}\", but it has to look like owner/name"
-            ));
-        }
-
-        if !errors.is_empty() {
-            return Err(ConfigError(errors));
+        let mut errors = Errors::default();
+        check_step(raw.general.step, &mut errors);
+        let groups = parse_groups(raw.group, &mut errors);
+        check_one_group_per_app(&groups, &mut errors);
+        check_mirror(&raw.mirror, &mut errors);
+        let routes = parse_routes(raw.route, &mut errors);
+        let bindings = parse_bindings(&raw.hotkeys, &groups, &mut errors);
+        let repo = parse_repo(&raw.updates.repo, &mut errors);
+        if !errors.0.is_empty() {
+            return Err(ConfigError(errors.0));
         }
         Ok(Config {
             step: raw.general.step,
             osd: raw.general.osd,
             start_at_login: raw.general.start_at_login,
-            channels,
+            groups,
             mirror: MirrorConfig {
                 enabled: raw.mirror.enabled,
                 from: raw.mirror.from.trim().to_string(),
@@ -433,37 +323,227 @@ impl Config {
         })
     }
 
-    pub fn channel_index(&self, name: &str) -> Option<usize> {
-        self.channels
+    pub fn group_index(&self, name: &str) -> Option<usize> {
+        self.groups
             .iter()
             .position(|c| c.name.eq_ignore_ascii_case(name))
     }
 }
 
-fn parse_target(word: Option<&str>, channels: &[Channel]) -> Result<Target, String> {
-    let w = word.ok_or("needs a channel name, mirror or master")?;
+/// Every problem found in a settings file, so all of them are shown at once.
+#[derive(Default)]
+struct Errors(Vec<String>);
+
+impl Errors {
+    fn add(&mut self, problem: impl Into<String>) {
+        self.0.push(problem.into());
+    }
+}
+
+fn check_step(step: u8, errors: &mut Errors) {
+    if !(1..=50).contains(&step) {
+        errors.add(format!(
+            "general.step is {step}, but it has to be between 1 and 50"
+        ));
+    }
+}
+
+fn parse_groups(raw: Vec<RawGroup>, errors: &mut Errors) -> Vec<Group> {
+    let mut groups = Vec::new();
+    for group in raw {
+        if let Some(group) = parse_group(group, &groups, errors) {
+            groups.push(group);
+        }
+    }
+    groups
+}
+
+/// One group, checked against the groups before it. None if it has no name.
+fn parse_group(raw: RawGroup, earlier: &[Group], errors: &mut Errors) -> Option<Group> {
+    let name = raw.name.trim().to_string();
+    if name.is_empty() {
+        errors.add("A group has an empty name");
+        return None;
+    }
+    if ["mirror", "master"]
+        .iter()
+        .any(|r| name.eq_ignore_ascii_case(r))
+    {
+        errors.add(format!(
+            "\"{name}\" is a built-in name (mirror is the second output, master the Windows volume), so a group can't use it"
+        ));
+    }
+    if earlier.iter().any(|g| g.name.eq_ignore_ascii_case(&name)) {
+        errors.add(format!("There are two groups named \"{name}\""));
+    }
+    if name.contains(';') {
+        errors.add(format!(
+            "Group \"{name}\" has a ; in its name, which hotkeys use to join actions"
+        ));
+    }
+    if let Some(v) = raw.volume.filter(|v| *v > 100) {
+        errors.add(format!(
+            "Group \"{name}\" has volume {v}, but the most is 100"
+        ));
+    }
+    let apps = raw
+        .apps
+        .iter()
+        .filter_map(|app| {
+            parse_app_rule(app)
+                .map_err(|e| errors.add(format!("Group \"{name}\" {e}")))
+                .ok()
+        })
+        .collect();
+    Some(Group {
+        name,
+        apps,
+        volume: raw.volume,
+    })
+}
+
+/// An app in a group: an exe name, or one of the special names.
+fn parse_app_rule(app: &str) -> Result<AppRule, String> {
+    match app.trim().to_ascii_lowercase().as_str() {
+        "@focused" | "@game" => Ok(AppRule::Focused),
+        "@other" | "@everything-else" => Ok(AppRule::Other),
+        "@system" => Ok(AppRule::System),
+        s if s.starts_with('@') => Err(format!(
+            "uses \"{app}\"; the special names are @focused, @other and @system"
+        )),
+        "" => Err("has an empty app name".into()),
+        _ => Ok(AppRule::Exe(normalize_exe(app))),
+    }
+}
+
+/// An app can only belong to one group, or two hotkeys would fight over it.
+fn check_one_group_per_app(groups: &[Group], errors: &mut Errors) {
+    let mut seen: BTreeMap<&str, &str> = BTreeMap::new();
+    for group in groups {
+        for app in &group.apps {
+            let AppRule::Exe(exe) = app else {
+                continue;
+            };
+            match seen.insert(exe, &group.name) {
+                Some(earlier) if earlier != group.name => errors.add(format!(
+                    "{exe}.exe is in both \"{earlier}\" and \"{}\"",
+                    group.name
+                )),
+                _ => {}
+            }
+        }
+    }
+}
+
+fn check_mirror(mirror: &RawMirror, errors: &mut Errors) {
+    if mirror.volume > 100 {
+        errors.add(format!(
+            "mirror.volume is {}, but the most is 100",
+            mirror.volume
+        ));
+    }
+    let to = mirror.to.trim();
+    if mirror.enabled && to.is_empty() {
+        errors.add("mirror is enabled but mirror.to doesn't name the second device");
+    }
+    if !to.is_empty() && to.eq_ignore_ascii_case(mirror.from.trim()) {
+        errors.add("mirror.from and mirror.to are the same device, which would loop the sound back on itself");
+    }
+}
+
+fn parse_routes(raw: Vec<RawRoute>, errors: &mut Errors) -> Vec<Route> {
+    raw.into_iter()
+        .filter_map(|r| {
+            if r.app.trim().is_empty() || r.device.trim().is_empty() {
+                errors.add("A [[route]] needs both app and device");
+                return None;
+            }
+            Some(Route {
+                app: normalize_exe(&r.app),
+                device: r.device.trim().to_string(),
+            })
+        })
+        .collect()
+}
+
+fn parse_bindings(
+    raw: &BTreeMap<String, String>,
+    groups: &[Group],
+    errors: &mut Errors,
+) -> Vec<Binding> {
+    let mut bindings: Vec<Binding> = Vec::new();
+    for (key, action_text) in raw {
+        let hotkey = match Hotkey::parse(key) {
+            Ok(h) => h,
+            Err(e) => {
+                errors.add(format!("Hotkey {e}"));
+                continue;
+            }
+        };
+        if !hotkey.safe_to_take() {
+            errors.add(format!(
+                "{hotkey} alone would stop you typing it anywhere while Fader runs. Add Ctrl or Alt, or use an F key"
+            ));
+            continue;
+        }
+        if bindings.iter().any(|b| b.hotkey == hotkey) {
+            errors.add(format!("{hotkey} is set twice"));
+            continue;
+        }
+        match parse_actions(action_text, groups) {
+            Ok(actions) => bindings.push(Binding {
+                hotkey,
+                text: action_text.trim().to_string(),
+                actions,
+            }),
+            Err(e) => errors.add(format!("{key}: {e}")),
+        }
+    }
+    bindings
+}
+
+/// `owner/name` on GitHub, or empty for the repository the build came from.
+fn parse_repo(raw: &str, errors: &mut Errors) -> String {
+    let repo = raw.trim().to_string();
+    let part_ok = |p: &str| {
+        !p.is_empty()
+            && p.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+    };
+    let looks_right =
+        repo.is_empty() || (repo.split('/').count() == 2 && repo.split('/').all(part_ok));
+    if !looks_right {
+        errors.add(format!(
+            "updates.repo is \"{repo}\", but it has to look like owner/name"
+        ));
+    }
+    repo
+}
+
+fn parse_target(word: Option<&str>, groups: &[Group]) -> Result<Target, String> {
+    let w = word.ok_or("needs a group name, mirror or master")?;
     if w.eq_ignore_ascii_case("mirror") {
         return Ok(Target::Mirror);
     }
     if w.eq_ignore_ascii_case("master") {
         return Ok(Target::Master);
     }
-    channels
+    groups
         .iter()
         .position(|c| c.name.eq_ignore_ascii_case(w))
-        .map(Target::Channel)
+        .map(Target::Group)
         .ok_or_else(|| {
-            let names: Vec<&str> = channels.iter().map(|c| c.name.as_str()).collect();
+            let names: Vec<&str> = groups.iter().map(|c| c.name.as_str()).collect();
             format!(
-                "there's no channel called \"{w}\" (channels: {}, or mirror, master)",
+                "there's no group called \"{w}\" (groups: {}, or mirror, master)",
                 names.join(", ")
             )
         })
 }
 
-/// Parses `up Game; down Discord` into actions. Channel names may contain
+/// Parses `up Game; down Discord` into actions. Group names may contain
 /// spaces, so everything after the verb is the name.
-pub fn parse_actions(text: &str, channels: &[Channel]) -> Result<Vec<Action>, String> {
+pub fn parse_actions(text: &str, groups: &[Group]) -> Result<Vec<Action>, String> {
     let mut out = Vec::new();
     for part in text.split(';').map(str::trim).filter(|p| !p.is_empty()) {
         let (verb, rest) = match part.split_once(char::is_whitespace) {
@@ -471,17 +551,17 @@ pub fn parse_actions(text: &str, channels: &[Channel]) -> Result<Vec<Action>, St
             None => (part, None),
         };
         let action = match verb.to_ascii_lowercase().as_str() {
-            "up" => Action::Up(parse_target(rest, channels)?),
-            "down" => Action::Down(parse_target(rest, channels)?),
-            "mute" => Action::ToggleMute(parse_target(rest, channels)?),
+            "up" => Action::Up(parse_target(rest, groups)?),
+            "down" => Action::Down(parse_target(rest, groups)?),
+            "mute" => Action::ToggleMute(parse_target(rest, groups)?),
             "set" => {
-                let rest = rest.ok_or("set needs a channel and a level, like: set Discord 40")?;
-                let (name, level) = rest.rsplit_once(char::is_whitespace).ok_or("set needs a channel and a level, like: set Discord 40")?;
+                let rest = rest.ok_or("set needs a group and a level, like: set Discord 40")?;
+                let (name, level) = rest.rsplit_once(char::is_whitespace).ok_or("set needs a group and a level, like: set Discord 40")?;
                 let level: u8 = level.trim().trim_end_matches('%').parse().map_err(|_| format!("\"{level}\" isn't a level from 0 to 100"))?;
                 if level > 100 {
                     return Err(format!("{level} is more than 100"));
                 }
-                Action::Set(parse_target(Some(name.trim()), channels)?, level)
+                Action::Set(parse_target(Some(name.trim()), groups)?, level)
             }
             "mirror" if rest.is_none() || rest.is_some_and(|r| r.eq_ignore_ascii_case("toggle")) => Action::ToggleMirror,
             "output" if rest.is_some_and(|r| r.eq_ignore_ascii_case("next")) => Action::NextOutput,
@@ -508,12 +588,12 @@ mod tests {
     #[test]
     fn default_config_is_valid() {
         let c = Config::parse(DEFAULT_CONFIG).unwrap_or_else(|e| panic!("{e}"));
-        let everything = c.channel_index("everything").expect("Everything channel");
+        let everything = c.group_index("everything").expect("Everything group");
         assert_eq!(
-            c.channels[everything].apps,
+            c.groups[everything].apps,
             vec![AppRule::Other, AppRule::System]
         );
-        assert!(c.channel_index("Discord").is_some());
+        assert!(c.group_index("Discord").is_some());
         let f = |k: &str| {
             c.bindings
                 .iter()
@@ -522,7 +602,7 @@ mod tests {
         };
         assert_eq!(
             f("F8"),
-            Some(vec![Action::Up(Target::Channel(everything))]),
+            Some(vec![Action::Up(Target::Group(everything))]),
             "bare F keys move everything"
         );
         assert!(f("Shift+F8").is_some(), "Shift+F keys move Discord");
@@ -537,47 +617,47 @@ mod tests {
     fn empty_file_is_fine() {
         let c = Config::parse("").unwrap();
         assert_eq!(c.step, 5);
-        assert!(c.channels.is_empty());
+        assert!(c.groups.is_empty());
         assert_eq!(c.mirror.from, "default");
     }
 
     #[test]
-    fn parses_channels_and_rules() {
+    fn parses_groups_and_rules() {
         let c = Config::parse(
             r#"
-            [[channel]]
+            [[group]]
             name = "Game"
             apps = ["@focused"]
-            [[channel]]
+            [[group]]
             name = "Chat"
             apps = ["Discord.exe", "C:\\Apps\\TeamSpeak.EXE"]
             volume = 60
-            [[channel]]
+            [[group]]
             name = "Rest"
             apps = ["@other", "@system"]
             "#,
         )
         .unwrap();
-        assert_eq!(c.channels[0].apps, vec![AppRule::Focused]);
+        assert_eq!(c.groups[0].apps, vec![AppRule::Focused]);
         assert_eq!(
-            c.channels[1].apps,
+            c.groups[1].apps,
             vec![
                 AppRule::Exe("discord".into()),
                 AppRule::Exe("teamspeak".into())
             ]
         );
-        assert_eq!(c.channels[1].volume, Some(60));
-        assert_eq!(c.channels[2].apps, vec![AppRule::Other, AppRule::System]);
+        assert_eq!(c.groups[1].volume, Some(60));
+        assert_eq!(c.groups[2].apps, vec![AppRule::Other, AppRule::System]);
     }
 
     #[test]
     fn parses_actions() {
         let c = Config::parse(
             r#"
-            [[channel]]
+            [[group]]
             name = "Game"
             apps = ["@focused"]
-            [[channel]]
+            [[group]]
             name = "Voice Chat"
             apps = ["discord"]
             [hotkeys]
@@ -602,19 +682,13 @@ mod tests {
         };
         assert_eq!(
             find("Ctrl+Alt+Left"),
-            vec![
-                Action::Down(Target::Channel(0)),
-                Action::Up(Target::Channel(1))
-            ]
+            vec![Action::Down(Target::Group(0)), Action::Up(Target::Group(1))]
         );
         assert_eq!(
             find("Ctrl+Alt+M"),
-            vec![Action::ToggleMute(Target::Channel(1))]
+            vec![Action::ToggleMute(Target::Group(1))]
         );
-        assert_eq!(
-            find("Ctrl+Alt+9"),
-            vec![Action::Set(Target::Channel(1), 40)]
-        );
+        assert_eq!(find("Ctrl+Alt+9"), vec![Action::Set(Target::Group(1), 40)]);
         assert_eq!(find("Ctrl+Alt+D"), vec![Action::ToggleMirror]);
         assert_eq!(find("Ctrl+Alt+S"), vec![Action::Down(Target::Mirror)]);
         assert_eq!(find("Ctrl+Alt+O"), vec![Action::NextOutput]);
@@ -628,13 +702,13 @@ mod tests {
             r#"
             [general]
             step = 0
-            [[channel]]
+            [[group]]
             name = "Game"
             apps = ["@nope"]
-            [[channel]]
+            [[group]]
             name = "game"
             apps = ["discord"]
-            [[channel]]
+            [[group]]
             name = "Chat"
             apps = ["Discord.exe"]
             [mirror]
@@ -650,10 +724,10 @@ mod tests {
         for needle in [
             "general.step",
             "@nope",
-            "two channels named",
+            "two groups named",
             "discord.exe is in both",
             "mirror.to",
-            "no channel called \"Nothing\"",
+            "no group called \"Nothing\"",
             "Hyper",
             "jump Game",
         ] {
@@ -670,7 +744,13 @@ mod tests {
                 .contains("loop")
         );
         assert!(Config::parse("[general]\nstepp = 5").is_err());
-        assert!(Config::parse("[[channel]]\nname = \"Master\"\napps = [\"x\"]").is_err());
+        assert!(Config::parse("[[group]]\nname = \"Master\"\napps = [\"x\"]").is_err());
+    }
+
+    #[test]
+    fn settings_files_from_before_groups_were_named_still_load() {
+        let c = Config::parse("[[channel]]\nname = \"Game\"\napps = [\"game.exe\"]").unwrap();
+        assert_eq!(c.groups[0].name, "Game");
     }
 
     #[test]

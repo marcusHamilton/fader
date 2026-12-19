@@ -1,7 +1,7 @@
-//! Which app sessions belong to which channel, and how a hotkey press moves a
+//! Which app sessions belong to which group, and how a hotkey press moves a
 //! level. Pure logic: the Windows side feeds it what's playing right now.
 
-use crate::core::config::{AppRule, Channel};
+use crate::core::config::{AppRule, Group};
 use std::collections::{HashMap, HashSet};
 
 /// One app making (or able to make) sound, as Windows reports it.
@@ -52,15 +52,15 @@ pub fn is_shell_app(exe: &str) -> bool {
 }
 
 pub struct Matcher<'a> {
-    channels: &'a [Channel],
+    groups: &'a [Group],
     claimed: HashSet<&'a str>,
     /// Some group follows the window in front, so "everything else" leaves it out.
     has_focused: bool,
 }
 
 impl<'a> Matcher<'a> {
-    pub fn new(channels: &'a [Channel]) -> Self {
-        let claimed = channels
+    pub fn new(groups: &'a [Group]) -> Self {
+        let claimed = groups
             .iter()
             .flat_map(|c| c.apps.iter())
             .filter_map(|a| match a {
@@ -68,9 +68,9 @@ impl<'a> Matcher<'a> {
                 _ => None,
             })
             .collect();
-        let has_focused = channels.iter().any(|c| c.apps.contains(&AppRule::Focused));
+        let has_focused = groups.iter().any(|c| c.apps.contains(&AppRule::Focused));
         Matcher {
-            channels,
+            groups,
             claimed,
             has_focused,
         }
@@ -95,28 +95,23 @@ impl<'a> Matcher<'a> {
             && !NOT_A_GAME.contains(&s.exe.as_str())
     }
 
-    pub fn channel_matches(
-        &self,
-        channel: usize,
-        s: &SessionInfo,
-        focused_exe: Option<&str>,
-    ) -> bool {
+    pub fn group_matches(&self, group: usize, s: &SessionInfo, focused_exe: Option<&str>) -> bool {
         // A group that's gone (the window can hold an old index) matches nothing.
-        self.channels
-            .get(channel)
+        self.groups
+            .get(group)
             .is_some_and(|c| c.apps.iter().any(|r| self.rule_matches(r, s, focused_exe)))
     }
 
-    /// The first channel that names this session's app outright. Used to give a
-    /// newly started app its channel's starting level.
-    pub fn named_channel(&self, s: &SessionInfo) -> Option<usize> {
+    /// The first group that names this session's app outright. Used to give a
+    /// newly started app its group's starting level.
+    pub fn named_group(&self, s: &SessionInfo) -> Option<usize> {
         if s.system {
             return self
-                .channels
+                .groups
                 .iter()
                 .position(|c| c.apps.contains(&AppRule::System));
         }
-        self.channels
+        self.groups
             .iter()
             .position(|c| {
                 c.apps
@@ -124,22 +119,22 @@ impl<'a> Matcher<'a> {
                     .any(|a| matches!(a, AppRule::Exe(e) if *e == s.exe))
             })
             .or_else(|| {
-                self.channels
+                self.groups
                     .iter()
                     .position(|c| c.apps.contains(&AppRule::Other))
             })
     }
 }
 
-/// The level each channel was last set to by a hotkey, so that an app
-/// opened later joins its channel at that level instead of its own.
-/// `@focused` channels aren't remembered: each game keeps its own level.
+/// The level each group was last set to by a hotkey, so that an app
+/// opened later joins its group at that level instead of its own.
+/// `@focused` groups aren't remembered: each game keeps its own level.
 #[derive(Debug, Default)]
-pub struct ChannelLevels(HashMap<usize, (f32, bool)>);
+pub struct GroupLevels(HashMap<usize, (f32, bool)>);
 
-impl ChannelLevels {
-    pub fn remember(&mut self, channel: &Channel, index: usize, level: f32, muted: bool) {
-        if !channel.apps.contains(&AppRule::Focused) {
+impl GroupLevels {
+    pub fn remember(&mut self, group: &Group, index: usize, level: f32, muted: bool) {
+        if !group.apps.contains(&AppRule::Focused) {
             self.0.insert(index, (level, muted));
         }
     }
@@ -148,11 +143,11 @@ impl ChannelLevels {
         self.0.get(&index).copied()
     }
 
-    /// What a newly opened app in this channel should start at, if anything:
-    /// the last hotkey level, else the channel's `volume` setting.
-    pub fn start_level(&self, channel: &Channel, index: usize) -> Option<(f32, bool)> {
+    /// What a newly opened app in this group should start at, if anything:
+    /// the last hotkey level, else the group's `volume` setting.
+    pub fn start_level(&self, group: &Group, index: usize) -> Option<(f32, bool)> {
         self.get(index)
-            .or(channel.volume.map(|v| (v as f32 / 100.0, false)))
+            .or(group.volume.map(|v| (v as f32 / 100.0, false)))
     }
 
     pub fn clear(&mut self) {
@@ -176,7 +171,7 @@ pub fn step_level(current: f32, step: u8, up: bool) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::config::Channel;
+    use crate::core::config::Group;
 
     fn s(pid: u32, exe: &str) -> SessionInfo {
         SessionInfo {
@@ -186,29 +181,29 @@ mod tests {
         }
     }
 
-    fn channels() -> Vec<Channel> {
+    fn groups() -> Vec<Group> {
         vec![
-            Channel {
+            Group {
                 name: "Game".into(),
                 apps: vec![AppRule::Focused],
                 volume: None,
             },
-            Channel {
+            Group {
                 name: "Discord".into(),
                 apps: vec![AppRule::Exe("discord".into())],
                 volume: Some(60),
             },
-            Channel {
+            Group {
                 name: "Music".into(),
                 apps: vec![AppRule::Exe("spotify".into())],
                 volume: None,
             },
-            Channel {
+            Group {
                 name: "Rest".into(),
                 apps: vec![AppRule::Other],
                 volume: Some(30),
             },
-            Channel {
+            Group {
                 name: "Dings".into(),
                 apps: vec![AppRule::System],
                 volume: None,
@@ -245,87 +240,84 @@ mod tests {
 
     #[test]
     fn focused_matches_the_front_app_but_never_a_named_one() {
-        let ch = channels();
+        let ch = groups();
         let m = Matcher::new(&ch);
-        assert!(m.channel_matches(0, &s(1, "eldenring"), Some("eldenring")));
-        assert!(!m.channel_matches(0, &s(1, "eldenring"), Some("chrome")));
+        assert!(m.group_matches(0, &s(1, "eldenring"), Some("eldenring")));
+        assert!(!m.group_matches(0, &s(1, "eldenring"), Some("chrome")));
         // Alt-tabbing to Discord must not let the game keys change Discord.
-        assert!(!m.channel_matches(0, &s(2, "discord"), Some("discord")));
-        assert!(!m.channel_matches(0, &s(3, "explorer"), Some("explorer")));
-        assert!(!m.channel_matches(0, &s(1, "eldenring"), None));
+        assert!(!m.group_matches(0, &s(2, "discord"), Some("discord")));
+        assert!(!m.group_matches(0, &s(3, "explorer"), Some("explorer")));
+        assert!(!m.group_matches(0, &s(1, "eldenring"), None));
     }
 
     #[test]
     fn named_other_and_system() {
-        let ch = channels();
+        let ch = groups();
         let m = Matcher::new(&ch);
         let sys = SessionInfo {
             pid: 0,
             exe: String::new(),
             system: true,
         };
-        assert!(m.channel_matches(1, &s(2, "discord"), None));
-        assert!(!m.channel_matches(1, &s(2, "discordptb"), None));
-        assert!(m.channel_matches(3, &s(4, "chrome"), None));
-        assert!(!m.channel_matches(3, &s(2, "discord"), None));
+        assert!(m.group_matches(1, &s(2, "discord"), None));
+        assert!(!m.group_matches(1, &s(2, "discordptb"), None));
+        assert!(m.group_matches(3, &s(4, "chrome"), None));
+        assert!(!m.group_matches(3, &s(2, "discord"), None));
         assert!(
-            !m.channel_matches(3, &sys, None),
+            !m.group_matches(3, &sys, None),
             "system sounds aren't 'other' apps"
         );
-        assert!(m.channel_matches(4, &sys, None));
-        assert!(!m.channel_matches(1, &sys, None));
+        assert!(m.group_matches(4, &sys, None));
+        assert!(!m.group_matches(1, &sys, None));
     }
 
     #[test]
     fn everything_else_leaves_the_game_to_the_game_group() {
-        let ch = channels(); // has both @focused (Game) and @other (Rest)
+        let ch = groups(); // has both @focused (Game) and @other (Rest)
         let m = Matcher::new(&ch);
-        assert!(m.channel_matches(0, &s(1, "eldenring"), Some("eldenring")));
+        assert!(m.group_matches(0, &s(1, "eldenring"), Some("eldenring")));
         assert!(
-            !m.channel_matches(3, &s(1, "eldenring"), Some("eldenring")),
+            !m.group_matches(3, &s(1, "eldenring"), Some("eldenring")),
             "the game is only in Game"
         );
         assert!(
-            m.channel_matches(3, &s(1, "eldenring"), Some("chrome")),
+            m.group_matches(3, &s(1, "eldenring"), Some("chrome")),
             "alt-tabbed away it's 'everything else' again"
         );
-        let no_game_group: Vec<Channel> = ch.into_iter().skip(1).collect();
+        let no_game_group: Vec<Group> = ch.into_iter().skip(1).collect();
         let m = Matcher::new(&no_game_group);
         assert!(
-            m.channel_matches(2, &s(1, "eldenring"), Some("eldenring")),
+            m.group_matches(2, &s(1, "eldenring"), Some("eldenring")),
             "without a Game group the game is in Rest"
         );
     }
 
     #[test]
-    fn named_channel_for_starting_levels() {
-        let ch = channels();
+    fn named_group_for_starting_levels() {
+        let ch = groups();
         let m = Matcher::new(&ch);
-        assert_eq!(m.named_channel(&s(2, "discord")), Some(1));
-        assert_eq!(m.named_channel(&s(5, "chrome")), Some(3));
+        assert_eq!(m.named_group(&s(2, "discord")), Some(1));
+        assert_eq!(m.named_group(&s(5, "chrome")), Some(3));
         assert_eq!(
-            m.named_channel(&SessionInfo {
+            m.named_group(&SessionInfo {
                 pid: 0,
                 exe: String::new(),
                 system: true
             }),
             Some(4)
         );
-        let only_named = vec![Channel {
+        let only_named = vec![Group {
             name: "D".into(),
             apps: vec![AppRule::Exe("discord".into())],
             volume: None,
         }];
-        assert_eq!(
-            Matcher::new(&only_named).named_channel(&s(5, "chrome")),
-            None
-        );
+        assert_eq!(Matcher::new(&only_named).named_group(&s(5, "chrome")), None);
     }
 
     #[test]
-    fn new_apps_join_at_the_channel_level() {
-        let ch = channels();
-        let mut levels = ChannelLevels::default();
+    fn new_apps_join_at_the_group_level() {
+        let ch = groups();
+        let mut levels = GroupLevels::default();
         assert_eq!(
             levels.start_level(&ch[1], 1),
             Some((0.6, false)),

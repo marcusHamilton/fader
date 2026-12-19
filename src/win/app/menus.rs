@@ -5,17 +5,17 @@ impl App {
     pub(super) fn on_tray_menu(&mut self) {
         let list = audio::sessions(&self.en, &mut self.names);
         let focused = self.front_exe(&list);
-        let m = Matcher::new(&self.settings.config.channels);
+        let m = Matcher::new(&self.settings.config.groups);
         let mut items = vec![MenuItem::Item {
             id: CMD_OPEN,
             text: "Open Fader".into(),
             checked: false,
             enabled: true,
         }];
-        for (i, ch) in self.settings.config.channels.iter().enumerate() {
+        for (i, ch) in self.settings.config.groups.iter().enumerate() {
             let hit = list
                 .iter()
-                .find(|s| m.channel_matches(i, &s.info, focused.as_deref()));
+                .find(|s| m.group_matches(i, &s.info, focused.as_deref()));
             let value = match hit {
                 Some(s) => {
                     let (lvl, muted) = s.level();
@@ -130,7 +130,7 @@ impl App {
         for s in &list {
             if !s.info.system
                 && !exes.contains(&s.info.exe)
-                && !self.settings.config.channels[c]
+                && !self.settings.config.groups[c]
                     .apps
                     .contains(&AppRule::Exe(s.info.exe.clone()))
             {
@@ -140,7 +140,7 @@ impl App {
         let owner_of = |rule: &AppRule| -> Option<String> {
             self.settings
                 .config
-                .channels
+                .groups
                 .iter()
                 .enumerate()
                 .find(|(i, ch)| *i != c && ch.apps.contains(rule))
@@ -173,7 +173,7 @@ impl App {
             });
         }
         items.push(MenuItem::Separator);
-        let here = &self.settings.config.channels[c].apps;
+        let here = &self.settings.config.groups[c].apps;
         for (id, rule) in [
             (CMD_APP_OTHER, AppRule::Other),
             (CMD_APP_FOCUSED, AppRule::Focused),

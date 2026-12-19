@@ -4,7 +4,7 @@ use super::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Slot {
-    Channel(usize),
+    Group(usize),
     Mirror,
     /// The start level slider in the group editor.
     Start,

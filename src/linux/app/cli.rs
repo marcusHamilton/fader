@@ -5,11 +5,66 @@ use super::*;
 use crate::core::cli as shared;
 use crate::core::config::Config;
 
-fn say(s: shared::Said) -> i32 {
-    println!("{}", s.text);
-    s.code
+const HELP: [(&str, &str); 5] = [
+    ("fader", "start in the background and open the window"),
+    (
+        "fader --background",
+        "start without the window (used at log in)",
+    ),
+    ("fader open", "open the window of the running Fader"),
+    (
+        "fader do \"ACTIONS\"",
+        "e.g. fader do \"up Everything; down Discord\"",
+    ),
+    ("fader reload | quit", "reload the settings, or stop Fader"),
+];
+
+pub(super) fn cli(args: &[String]) -> i32 {
+    let path = util::config_path();
+    let file_arg = args.get(1).map(String::as_str);
+    match args[0].as_str() {
+        "do" if args.len() < 2 => {
+            println!("Say what to do, e.g. fader do \"up Everything\"");
+            2
+        }
+        "do" | "open" | "quit" | "reload" => tell_running_copy(args),
+        "--devices" => list_devices(),
+        "--apps" => match pulse::try_streams() {
+            Ok(list) => {
+                let (settings, _) = SettingsFile::open(path);
+                shared::apps(&settings.config, &App::playing(&list)).print()
+            }
+            Err(e) => failed(&e),
+        },
+        "--check" => shared::check(&file_arg.map_or(path, PathBuf::from)).print(),
+        "--export" => match file_arg {
+            Some(file) => shared::export(&path, file).print(),
+            None => shared::needs_file("--export").print(),
+        },
+        "--import" => match file_arg {
+            Some(file) => import(&path, file),
+            None => shared::needs_file("--import").print(),
+        },
+        "--check-update" => shared::check_update(
+            &linux_update::fetch,
+            &settings_repo(),
+            update::read_token(&util::config_dir()),
+        )
+        .print(),
+        other => {
+            println!("{}", shared::help(&HELP, &path));
+            println!("\nOn Wayland, bind keys to `fader do \"...\"` in your desktop's keyboard shortcuts.");
+            shared::help_code(other)
+        }
+    }
 }
 
+fn failed(why: &str) -> i32 {
+    println!("{why}");
+    1
+}
+
+/// Where updates come from, read without making a settings file.
 fn settings_repo() -> String {
     std::fs::read_to_string(util::config_path())
         .ok()
@@ -18,103 +73,44 @@ fn settings_repo() -> String {
         .unwrap_or_default()
 }
 
-pub(super) fn cli(args: &[String]) -> i32 {
-    let sock = util::socket_path();
-    let path = util::config_path();
-    match args[0].as_str() {
-        "do" | "open" | "quit" | "reload" => {
-            if args[0] == "do" && args.len() < 2 {
-                println!("Say what to do, e.g. fader do \"up Everything\"");
-                return 2;
+/// Sends `do`, `open`, `quit` or `reload` to the running Fader. `open`
+/// starts one when none is running.
+fn tell_running_copy(args: &[String]) -> i32 {
+    match ipc::send(&util::socket_path(), &args.join(" ")) {
+        Ok(answer) if answer.starts_with("error") => failed(&answer),
+        Ok(answer) => {
+            if args[0] == "do" {
+                println!("{answer}");
             }
-            match ipc::send(&sock, &args.join(" ")) {
-                Ok(a) if a.starts_with("error") => {
-                    println!("{a}");
-                    1
-                }
-                Ok(a) => {
-                    if args[0] == "do" {
-                        println!("{a}");
-                    }
-                    0
-                }
-                Err(_) if args[0] == "open" => run(Vec::new()),
-                Err(_) => {
-                    println!("Fader isn't running. Start it with: fader");
-                    1
-                }
-            }
+            0
         }
-        "--devices" => {
-            let default = pulse::default_sink();
-            match pulse::try_sinks() {
-                Ok(sinks) => {
-                    for s in sinks {
-                        let mark = if Some(&s.name) == default.as_ref() {
-                            "  (default)"
-                        } else {
-                            ""
-                        };
-                        println!("{}{mark}", s.description);
-                    }
-                    0
-                }
-                Err(e) => {
-                    println!("{e}");
-                    1
-                }
-            }
-        }
-        "--apps" => {
-            let (s, _) = SettingsFile::open(path);
-            match pulse::try_streams() {
-                Ok(list) => say(shared::apps(&s.config, &App::playing(&list))),
-                Err(e) => {
-                    println!("{e}");
-                    1
-                }
-            }
-        }
-        "--check" => {
-            let file = args.get(1).map(PathBuf::from).unwrap_or(path);
-            say(shared::check(&file))
-        }
-        "--export" | "--import" => {
-            let Some(file) = args.get(1) else {
-                println!("Give a file, e.g. fader {} fader-settings.toml", args[0]);
-                return 2;
-            };
-            if args[0] == "--export" {
-                return say(shared::export(&path, file));
-            }
-            let code = say(shared::import(&path, file));
-            if code == 0 {
-                let _ = ipc::send(&sock, "reload");
-            }
-            code
-        }
-        "--check-update" => say(shared::check_update(
-            &linux_update::fetch,
-            &settings_repo(),
-            update::read_token(&util::config_dir()),
-        )),
-        other => {
-            let lines = [
-                ("fader", "start in the background and open the window"),
-                (
-                    "fader --background",
-                    "start without the window (used at log in)",
-                ),
-                ("fader open", "open the window of the running Fader"),
-                (
-                    "fader do \"ACTIONS\"",
-                    "e.g. fader do \"up Everything; down Discord\"",
-                ),
-                ("fader reload | quit", "reload the settings, or stop Fader"),
-            ];
-            println!("{}", shared::help(&lines, &path));
-            println!("\nOn Wayland, bind keys to `fader do \"...\"` in your desktop's keyboard shortcuts.");
-            shared::help_code(other)
-        }
+        Err(_) if args[0] == "open" => run(Vec::new()),
+        Err(_) => failed("Fader isn't running. Start it with: fader"),
     }
+}
+
+fn list_devices() -> i32 {
+    let sinks = match pulse::try_sinks() {
+        Ok(sinks) => sinks,
+        Err(e) => return failed(&e),
+    };
+    let default = pulse::default_sink();
+    for sink in sinks {
+        let mark = if Some(&sink.name) == default.as_ref() {
+            "  (default)"
+        } else {
+            ""
+        };
+        println!("{}{mark}", sink.description);
+    }
+    0
+}
+
+/// Imports a settings file, then has the running Fader load it.
+fn import(path: &Path, file: &str) -> i32 {
+    let code = shared::import(path, file).print();
+    if code == 0 {
+        let _ = ipc::send(&util::socket_path(), "reload");
+    }
+    code
 }
