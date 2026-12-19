@@ -14,6 +14,13 @@
 </p>
 
 <p align="center">
+  <a href="../../actions/workflows/ci.yml"><img src="../../actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <img src="https://img.shields.io/badge/platforms-Windows%20%7C%20Linux-0EA5E9" alt="Platforms: Windows and Linux">
+  <img src="https://img.shields.io/badge/rust-1.88%2B-orange" alt="Rust 1.88 or newer">
+  <img src="https://img.shields.io/badge/core%20coverage-90%25%2B-2DD4BF" alt="Core test coverage over 90%">
+</p>
+
+<p align="center">
   <a href="../../releases/latest"><b>⬇️ Download</b></a> ·
   <a href="SETUP.md">Setup guide</a> ·
   <a href="#features">Features</a> ·
@@ -22,9 +29,14 @@
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/mixer-dark.png" width="300" alt="The mixer: Everything and Discord groups with sliders, and dual output">
-  &nbsp;
-  <img src="docs/screenshots/mixer-light.png" width="300" alt="The same mixer in light mode">
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/mixer-light.png">
+    <img src="docs/screenshots/mixer-dark.png" width="340" alt="The mixer: Everything and Discord groups with sliders, and dual output to the speakers">
+  </picture>
+</p>
+
+<p align="center">
+  <b>1.2 MB</b> · no driver · no reboot · nothing in the sound path unless dual output is on
 </p>
 
 ---
@@ -40,6 +52,18 @@ and a manual. Most gamers want three things from it:
 
 Fader does exactly those three things, in one small program that sits in the
 background and stays out of the way. Install it, press **F7** and **F8**, done.
+
+| | Fader | Voicemeeter Banana |
+| --- | --- | --- |
+| Installs a virtual audio driver | No | Yes, and a reboot |
+| If the app isn't running | Your sound still works | Silence from anything set to play on its devices |
+| Per-app volume on hotkeys | Built in, by group | Route apps to strips, then map keys with the separate Macro Buttons app |
+| Headphones and speakers at once | Yes, one click or hotkey | Yes, A1 + A2 |
+| Mic mixing, EQ, compressor, virtual cables, VBAN | No | Yes |
+| Size | ~1.2 MB | A driver and a mixing engine |
+
+If you need the mic side of Voicemeeter, keep it for that; Fader covers the
+game-and-Discord side without a driver.
 
 ## Features
 
@@ -88,8 +112,13 @@ has the full list.
 1. Download the newest build from **[Releases](../../releases/latest)**:
    `Fader-<version>-setup.exe` on Windows (installs just for you, no admin
    prompt) or the `fader` binary on Linux.
-2. Run it. On Windows, double-click the tray icon to open the window.
+2. Run it. The window opens; close it and Fader keeps running in the tray
+   (on Windows 11, under **^** next to the clock). Double-click the icon to
+   open it again.
 3. Press F7 and F8.
+
+While this repository is private, updates need a read-only token:
+[SETUP.md](SETUP.md#updates) shows how.
 
 **[SETUP.md](SETUP.md)** walks through switching over from Voicemeeter, dual
 output, Linux and Wayland shortcuts, updates, and every setting.
@@ -106,7 +135,7 @@ your levels simply stay where they were.
 | | Windows | Linux |
 | --- | --- | --- |
 | Per-app groups | ✅ | ✅ |
-| Hotkeys | ✅ anywhere | ✅ on X11; on Wayland, bind `fader do "…"` in your desktop's shortcuts |
+| Hotkeys | ✅ anywhere | ✅ on X11; on Wayland, bind `fader do "..."` in your desktop's shortcuts |
 | "Window in front" group | ✅ | ✅ on X11 |
 | Dual output | ✅ Fader keeps the second device in step | ✅ the sound server keeps them in step |
 | Split output | ✅ | ✅ |
@@ -118,8 +147,8 @@ your levels simply stay where they were.
 
 | | |
 | --- | --- |
-| Language | Rust 2021. No async runtime, no GUI framework, a handful of crates |
-| Size | ~1.2 MB `.exe`, ~600 KB installer, ~3.5 MB Linux binary |
+| Language | Rust 2021. No async runtime, no GUI framework; 7 direct crates on Windows, 9 on Linux |
+| Size | ~1.2 MB `.exe`, ~530 KB installer, ~3.5 MB Linux binary |
 | Memory | ~8 MB in the background on Linux; the window's memory is handed back when it closes |
 | CPU | Asleep between hotkeys, plus a light check every 1.5 s for newly started apps |
 | Windows audio | WASAPI sessions for per-app levels, loopback capture for dual output, low-latency `IAudioClient3` where the driver allows |
@@ -130,22 +159,18 @@ your levels simply stay where they were.
 | Updates | GitHub Releases and a `latest.json` manifest; HTTPS only, size and SHA-256 checked, swapped in one step. [What that does and doesn't protect against](SECURITY.md) |
 | Tests | 120+ tests: the shared core (over 90% of its lines covered), garbled-input fuzzing, the real command line, and smoke tests of both builds in CI |
 
+```mermaid
+flowchart LR
+    core["core: settings, groups, hotkeys,<br>window layout and behaviour<br>(platform-free, tested once)"]
+    win["Windows: WASAPI,<br>RegisterHotKey, Direct2D"]
+    linux["Linux: pactl,<br>X11 grabs, tiny-skia"]
+    core --> win
+    core --> linux
+```
+
 The screenshots on this page are drawn by Fader's own layout code (the
 `preview` example), so they match the app pixel for pixel in layout, with
 example apps and devices.
-
-<p align="center">
-  <img src="docs/screenshots/linux-mixer.png" width="280" alt="Fader on Linux">
-  <img src="docs/screenshots/linux-add-app.png" width="280" alt="Adding an app on Linux">
-</p>
-
-## How it compares to Voicemeeter
-
-Fader doesn't install a virtual audio device, so it can't mix your mic into a
-stream, add EQ, or route through virtual cables. If you need those, keep
-Voicemeeter for that part. In exchange there's nothing in the sound path
-unless dual output is on, nothing to set up before it works, and nothing left
-behind when you uninstall it.
 
 ## Privacy
 

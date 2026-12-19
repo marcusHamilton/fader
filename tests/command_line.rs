@@ -52,8 +52,13 @@ impl Drop for Home {
     }
 }
 
+/// Everything the command printed, on stdout and stderr.
 fn said(out: &Output) -> String {
-    String::from_utf8_lossy(&out.stdout).into_owned()
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
 }
 
 fn repo_settings() -> &'static Path {

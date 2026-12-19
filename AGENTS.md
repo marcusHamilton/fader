@@ -25,6 +25,8 @@ src/core/        platform-free logic, all of it tested
   controller.rs  what every click, drag, wheel and key does in the window
   screens.rs     turning settings plus what's playing into screens
   update.rs      release manifest, version checks, download checks
+  settings.rs    the settings file on disk: guarded saves, import, export
+  cli.rs         the command-line commands both platforms share
 src/win/         Windows: WASAPI, RegisterHotKey, Direct2D drawing, tray, WinHTTP
 src/linux/       Linux: pactl, X11 grabs, winit + softbuffer window, curl
 src/skia/        draws a core layout with tiny-skia (Linux and previews)

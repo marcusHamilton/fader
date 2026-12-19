@@ -5,8 +5,12 @@ use super::*;
 use crate::core::cli as shared;
 use crate::core::config::Config;
 
-const HELP: [(&str, &str); 4] = [
-    ("fader", "run in the tray"),
+const HELP: [(&str, &str); 5] = [
+    ("fader", "open the window; Fader keeps running in the tray"),
+    (
+        "fader --background",
+        "run in the tray without opening the window (used at sign-in)",
+    ),
     ("fader --quit", "close the running Fader"),
     (
         "fader --check-mirror",
@@ -64,10 +68,7 @@ pub(super) fn cli(args: &[String]) -> i32 {
             }
             0
         }
-        other => {
-            println!("{}", shared::help(&HELP, &path));
-            shared::help_code(other)
-        }
+        other => shared::other(other, &HELP, &path).print(),
     }
 }
 

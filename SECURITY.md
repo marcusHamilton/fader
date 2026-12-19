@@ -48,6 +48,7 @@ only to `api.github.com`, and should be a fine-grained token with
 
 ## Reporting a problem
 
-Please report security problems privately through GitHub's **Report a
-vulnerability** button on the repository's Security tab rather than in a
-public issue.
+Please report security problems privately rather than in a public issue:
+through GitHub's **Report a vulnerability** button on the Security tab once
+the repository is public and private reporting is turned on, or by asking
+the owner directly until then.

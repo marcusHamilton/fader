@@ -1,0 +1,36 @@
+name: Something isn't working
+description: A hotkey, a level, dual output or the window does the wrong thing
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you pressed or clicked, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System
+      description: Windows 10 or 11, or your Linux distribution and desktop, with PipeWire or PulseAudio.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Fader version
+      description: The line at the bottom of Settings, or `fader --version`.
+    validations:
+      required: true
+  - type: textarea
+    id: devices
+    attributes:
+      label: Output devices
+      description: What `fader --devices` lists.
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: The end of the log (SETUP.md, Logs). Take out anything personal first.
+      render: text

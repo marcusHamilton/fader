@@ -167,6 +167,11 @@ fn wait_for_old_copy(sock: &Path) {
 /// The window's event loop, or why there can't be one. A missing display
 /// library panics inside winit; Fader then runs without the window.
 fn window_event_loop() -> Result<EventLoop<Msg>, String> {
+    let no_display =
+        std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none();
+    if no_display {
+        return Err("no display found (DISPLAY and WAYLAND_DISPLAY aren't set)".into());
+    }
     std::panic::catch_unwind(|| EventLoop::<Msg>::with_user_event().build())
         .map_err(|_| "a display library is missing (libxkbcommon-x11)".to_string())
         .and_then(|built| built.map_err(|e| e.to_string()))
@@ -186,7 +191,9 @@ fn message_channel(
             (send, None)
         }
         Err(e) => {
-            log(format!("No display, so no window: {e}"));
+            log(format!(
+                "Running without a window: {e}. `fader do` still works."
+            ));
             let (tx, rx) = mpsc::channel();
             let tx = std::sync::Mutex::new(tx);
             let send: Post = Arc::new(move |m| {

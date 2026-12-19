@@ -6,10 +6,13 @@ use crate::core::cli as shared;
 use crate::core::config::Config;
 
 const HELP: [(&str, &str); 5] = [
-    ("fader", "start in the background and open the window"),
+    (
+        "fader",
+        "run Fader and open its window; closing the window keeps it running",
+    ),
     (
         "fader --background",
-        "start without the window (used at log in)",
+        "run without opening the window (used at login)",
     ),
     ("fader open", "open the window of the running Fader"),
     (
@@ -52,15 +55,17 @@ pub(super) fn cli(args: &[String]) -> i32 {
         )
         .print(),
         other => {
-            println!("{}", shared::help(&HELP, &path));
-            println!("\nOn Wayland, bind keys to `fader do \"...\"` in your desktop's keyboard shortcuts.");
-            shared::help_code(other)
+            let code = shared::other(other, &HELP, &path).print();
+            if other != "--version" && other != "-V" && other != "version" {
+                println!("\nOn Wayland, bind keys to `fader do \"...\"` in your desktop's keyboard shortcuts.");
+            }
+            code
         }
     }
 }
 
 fn failed(why: &str) -> i32 {
-    println!("{why}");
+    eprintln!("{why}");
     1
 }
 

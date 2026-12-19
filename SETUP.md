@@ -43,19 +43,21 @@ Settings > Apps > Fader > Uninstall. Your settings are kept unless you tick
 
 ## Linux
 
-Needs PipeWire (with `pipewire-pulse`) or PulseAudio, and `pactl`
-(`pulseaudio-utils` on Debian and Ubuntu). The window needs `libxkbcommon-x11`,
+Needs a 64-bit distribution from 2022 or newer (glibc 2.35: Ubuntu 22.04,
+Debian 12, Fedora 36), PipeWire (with `pipewire-pulse`) or PulseAudio, and
+`pactl` (`pulseaudio-utils` on Debian and Ubuntu). The window needs `libxkbcommon-x11`,
 which nearly every desktop already has; without it Fader runs without a window.
 
 ```sh
 chmod +x fader
-./fader            # starts in the background and opens the window
+./fader            # runs Fader and opens its window
 ./fader open       # opens the window of the running Fader
 ./fader quit
 ```
 
 There's no tray icon on Linux: running `fader` again, or `fader open`, brings
-the window back, and closing it leaves Fader running.
+the window back, and closing it leaves Fader running. To keep your terminal,
+start it with `./fader &`, or let **Start when you log in** run it.
 
 Settings: `~/.config/fader/fader.toml`. Log: `~/.local/state/fader/fader.log`.
 **Start when you log in** (on the Settings page) adds

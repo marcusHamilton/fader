@@ -36,9 +36,19 @@ Screens as PNG, for checking a design change on any OS:
 cargo run --example preview -- <regular font> <semibold font> <out dir>
 ```
 
+The README's screenshots use Inter, on Debian and Ubuntu from `fonts-inter`:
+
+```sh
+cargo run --release --example preview -- \
+  /usr/share/fonts/opentype/inter/Inter-Regular.otf \
+  /usr/share/fonts/opentype/inter/Inter-SemiBold.otf docs/screenshots
+```
+
 ## Trying it on Linux without speakers
 
-The Linux side can be driven end to end with null devices and a virtual screen:
+The Linux side can be driven end to end with null devices and a virtual screen.
+Start a sound server first (`pipewire & pipewire-pulse &`, or
+`pulseaudio --start`), and install `Xvfb` and `xdotool`:
 
 ```sh
 pactl load-module module-null-sink sink_name=headphones sink_properties=device.description=Headphones

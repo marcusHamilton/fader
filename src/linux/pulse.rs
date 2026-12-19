@@ -213,6 +213,8 @@ fn list(kind: &str) -> Result<String, String> {
         if e.contains("format") || e.contains("Invalid option") {
             "This pactl is too old for Fader (it needs PulseAudio 16 or PipeWire 0.3.50 or newer)."
                 .into()
+        } else if e.contains("Connection refused") || e.contains("pa_context_connect") {
+            "Can't reach the sound server (PipeWire or PulseAudio). Is it running?".into()
         } else {
             e
         }

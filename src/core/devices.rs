@@ -1,5 +1,5 @@
 //! Picking an output device from a short name in the config, like "Speakers"
-//! or "Arctis", against the full names Windows uses.
+//! or "Arctis", against the full names the system uses.
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceInfo {
@@ -7,7 +7,7 @@ pub struct DeviceInfo {
     pub name: String,
 }
 
-/// `default` means the current Windows default. Otherwise an exact name wins,
+/// `default` means the system's current default output. Otherwise an exact name wins,
 /// then the first name that contains the text, ignoring case.
 pub fn pick_device<'a>(
     devices: &'a [DeviceInfo],

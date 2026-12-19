@@ -1,0 +1,5 @@
+# Text files in the repository use LF; Git converts on Windows checkouts.
+* text=auto eol=lf
+*.png binary
+*.ico binary
+*.otf binary

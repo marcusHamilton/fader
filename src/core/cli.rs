@@ -15,9 +15,14 @@ pub struct Said {
 }
 
 impl Said {
-    /// Prints the text and gives the exit code.
+    /// Prints the text, to stderr when something went wrong, and gives the
+    /// exit code.
     pub fn print(self) -> i32 {
-        println!("{}", self.text);
+        if self.code == 0 {
+            println!("{}", self.text);
+        } else {
+            eprintln!("{}", self.text);
+        }
         self.code
     }
 }
@@ -171,6 +176,7 @@ pub fn help(platform_lines: &[(&str, &str)], settings: &Path) -> String {
             "use the settings in FILE (the old ones are backed up)",
         ),
         ("fader --check-update", "look for a newer version"),
+        ("fader --version", "show which version this is"),
     ];
     for (cmd, what) in platform_lines.iter().chain(shared.iter()) {
         out.push_str(&format!("  {cmd:<22} {what}\n"));
@@ -179,12 +185,26 @@ pub fn help(platform_lines: &[(&str, &str)], settings: &Path) -> String {
     out
 }
 
-/// Exit code for an unknown command (help itself is 0).
-pub fn help_code(arg: &str) -> i32 {
+/// What `fader ARG` says when ARG isn't a command the platform knows:
+/// the version, the help, or the help after naming what it didn't know.
+pub fn other(arg: &str, platform_lines: &[(&str, &str)], settings: &Path) -> Said {
+    if matches!(arg, "--version" | "-V" | "version") {
+        return Said {
+            text: crate::core::update::version_text(),
+            code: 0,
+        };
+    }
+    let help = help(platform_lines, settings);
     if matches!(arg, "--help" | "-h" | "help" | "/?") {
-        0
+        Said {
+            text: help,
+            code: 0,
+        }
     } else {
-        2
+        Said {
+            text: format!("Fader doesn't know \"{arg}\".\n\n{help}"),
+            code: 2,
+        }
     }
 }
 
@@ -231,7 +251,13 @@ mod tests {
     fn help_and_codes() {
         let h = help(&[("fader", "run")], Path::new("x.toml"));
         assert!(h.contains("--check-update") && h.contains("x.toml"));
-        assert_eq!(help_code("--help"), 0);
-        assert_eq!(help_code("--nope"), 2);
+        let p = Path::new("fader.toml");
+        assert_eq!(other("--help", &[], p).code, 0);
+        let unknown = other("--nope", &[], p);
+        assert_eq!(unknown.code, 2);
+        assert!(unknown.text.starts_with("Fader doesn't know \"--nope\"."));
+        let version = other("--version", &[], p);
+        assert_eq!(version.code, 0);
+        assert!(version.text.starts_with("Fader "), "{}", version.text);
     }
 }

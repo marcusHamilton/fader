@@ -116,7 +116,7 @@ Section "Fader" SecMain
   ; If Start with Windows was on for a copy elsewhere, point it here now.
   ReadRegStr $0 HKCU "${RUN_KEY}" "Fader"
   ${If} $0 != ""
-    WriteRegStr HKCU "${RUN_KEY}" "Fader" '"$INSTDIR\fader.exe"'
+    WriteRegStr HKCU "${RUN_KEY}" "Fader" '"$INSTDIR\fader.exe" --background'
   ${EndIf}
 SectionEnd
 

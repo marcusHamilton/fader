@@ -202,10 +202,13 @@ const DUAL_OUTPUT_ON: &str = "--dual-output-on";
 
 pub fn run(args: Vec<String>) -> i32 {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
-    let (updated, dual_output_on) = match words[..] {
-        [] => (false, false),
-        ["--updated"] => (true, false),
-        ["--updated", DUAL_OUTPUT_ON] => (true, true),
+    // Started by hand, Fader opens its window; at sign-in or after an
+    // update, it waits in the tray.
+    let (updated, dual_output_on, open_window) = match words[..] {
+        [] => (false, false, true),
+        [startup::BACKGROUND] => (false, false, false),
+        ["--updated"] => (true, false, false),
+        ["--updated", DUAL_OUTPUT_ON] => (true, true, false),
         _ => return cli(&args),
     };
     // SAFETY: takes a constant; must come before any window is made.
@@ -216,7 +219,9 @@ pub fn run(args: Vec<String>) -> i32 {
         instance::wait_for_old_copy();
     }
     let Some(_only_copy) = instance::claim() else {
-        instance::open_running_copy();
+        if open_window {
+            instance::open_running_copy();
+        }
         return 0;
     };
     // SAFETY: takes no pointers; this thread runs Fader's windows and stays
@@ -249,6 +254,9 @@ pub fn run(args: Vec<String>) -> i32 {
     }
     APP.with(|a| *a.borrow_mut() = Some(app));
     forward_flyout_messages();
+    if open_window {
+        with_app(App::open_flyout);
+    }
     run_message_loop(hwnd);
     if let Some(app) = APP.with(|a| a.borrow_mut().take()) {
         app.shut_down();
