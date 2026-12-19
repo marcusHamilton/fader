@@ -1,0 +1,556 @@
+//! The config file: what channels exist, which apps belong to them, the
+//! dual-output setup and the hotkeys. Parsed from TOML and checked up front,
+//! so mistakes show as one clear message instead of odd behaviour later.
+
+use crate::core::hotkey::Hotkey;
+use crate::core::mixer::normalize_exe;
+use serde::Deserialize;
+use std::collections::BTreeMap;
+use std::fmt;
+
+pub const DEFAULT_CONFIG: &str = include_str!("../../fader.toml");
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Config {
+    pub step: u8,
+    pub osd: bool,
+    pub channels: Vec<Channel>,
+    pub mirror: MirrorConfig,
+    pub routes: Vec<Route>,
+    pub outputs: Vec<String>,
+    pub bindings: Vec<Binding>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Channel {
+    pub name: String,
+    pub apps: Vec<AppRule>,
+    /// If set, apps in this channel are put at this level when they first make sound.
+    pub volume: Option<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AppRule {
+    /// A program by its exe name, lowercased and without `.exe`.
+    Exe(String),
+    /// Whatever app owns the window in front (your game, while you play it).
+    Focused,
+    /// Every app not named in any channel.
+    Other,
+    /// Windows' own sounds.
+    System,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct MirrorConfig {
+    pub enabled: bool,
+    pub from: String,
+    pub to: String,
+    pub volume: u8,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Route {
+    pub app: String,
+    pub device: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Binding {
+    pub hotkey: Hotkey,
+    pub text: String,
+    pub actions: Vec<Action>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Target {
+    Channel(usize),
+    /// The second output's own level.
+    Mirror,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    Up(Target),
+    Down(Target),
+    ToggleMute(Target),
+    Set(Target, u8),
+    ToggleMirror,
+    NextOutput,
+    Reload,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigError(pub Vec<String>);
+
+impl fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0.join("\n"))
+    }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct Raw {
+    #[serde(default)]
+    general: RawGeneral,
+    #[serde(default)]
+    channel: Vec<RawChannel>,
+    #[serde(default)]
+    mirror: RawMirror,
+    #[serde(default)]
+    route: Vec<RawRoute>,
+    #[serde(default)]
+    outputs: RawOutputs,
+    #[serde(default)]
+    hotkeys: BTreeMap<String, String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawGeneral {
+    #[serde(default = "default_step")]
+    step: u8,
+    #[serde(default = "yes")]
+    osd: bool,
+}
+impl Default for RawGeneral {
+    fn default() -> Self {
+        RawGeneral {
+            step: default_step(),
+            osd: true,
+        }
+    }
+}
+fn default_step() -> u8 {
+    5
+}
+fn yes() -> bool {
+    true
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawChannel {
+    name: String,
+    apps: Vec<String>,
+    volume: Option<u8>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawMirror {
+    #[serde(default)]
+    enabled: bool,
+    #[serde(default = "default_from")]
+    from: String,
+    #[serde(default)]
+    to: String,
+    #[serde(default = "hundred")]
+    volume: u8,
+}
+impl Default for RawMirror {
+    fn default() -> Self {
+        RawMirror {
+            enabled: false,
+            from: default_from(),
+            to: String::new(),
+            volume: 100,
+        }
+    }
+}
+fn default_from() -> String {
+    "default".into()
+}
+fn hundred() -> u8 {
+    100
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawRoute {
+    app: String,
+    device: String,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RawOutputs {
+    #[serde(default)]
+    cycle: Vec<String>,
+}
+
+impl Config {
+    pub fn parse(text: &str) -> Result<Config, ConfigError> {
+        let raw: Raw = toml::from_str(text)
+            .map_err(|e| ConfigError(vec![e.to_string().trim().to_string()]))?;
+        let mut errors = Vec::new();
+
+        if raw.general.step == 0 || raw.general.step > 50 {
+            errors.push(format!(
+                "general.step is {}, but it has to be between 1 and 50",
+                raw.general.step
+            ));
+        }
+
+        let mut channels = Vec::new();
+        for c in raw.channel {
+            let name = c.name.trim().to_string();
+            if name.is_empty() {
+                errors.push("A channel has an empty name".into());
+                continue;
+            }
+            if name.eq_ignore_ascii_case("mirror") {
+                errors.push(
+                    "\"mirror\" is kept for the second output, so a channel can't use that name"
+                        .into(),
+                );
+            }
+            if channels
+                .iter()
+                .any(|x: &Channel| x.name.eq_ignore_ascii_case(&name))
+            {
+                errors.push(format!("There are two channels named \"{name}\""));
+            }
+            if c.apps.is_empty() {
+                errors.push(format!("Channel \"{name}\" lists no apps"));
+            }
+            if let Some(v) = c.volume {
+                if v > 100 {
+                    errors.push(format!(
+                        "Channel \"{name}\" has volume {v}, but the most is 100"
+                    ));
+                }
+            }
+            let mut apps = Vec::new();
+            for a in &c.apps {
+                match a.trim().to_ascii_lowercase().as_str() {
+                    "@focused" | "@game" => apps.push(AppRule::Focused),
+                    "@other" | "@everything-else" => apps.push(AppRule::Other),
+                    "@system" => apps.push(AppRule::System),
+                    s if s.starts_with('@') => errors.push(format!("Channel \"{name}\" uses \"{a}\"; the special names are @focused, @other and @system")),
+                    "" => errors.push(format!("Channel \"{name}\" has an empty app name")),
+                    _ => apps.push(AppRule::Exe(normalize_exe(a))),
+                }
+            }
+            channels.push(Channel {
+                name,
+                apps,
+                volume: c.volume,
+            });
+        }
+        // An app can only belong to one channel, or two hotkeys would fight over it.
+        let mut seen: BTreeMap<String, &str> = BTreeMap::new();
+        for c in &channels {
+            for a in &c.apps {
+                if let AppRule::Exe(e) = a {
+                    if let Some(prev) = seen.insert(e.clone(), &c.name) {
+                        if prev != c.name {
+                            errors
+                                .push(format!("{e}.exe is in both \"{prev}\" and \"{}\"", c.name));
+                        }
+                    }
+                }
+            }
+        }
+
+        if raw.mirror.volume > 100 {
+            errors.push(format!(
+                "mirror.volume is {}, but the most is 100",
+                raw.mirror.volume
+            ));
+        }
+        if raw.mirror.enabled && raw.mirror.to.trim().is_empty() {
+            errors.push("mirror is enabled but mirror.to doesn't name the second device".into());
+        }
+        if !raw.mirror.to.trim().is_empty()
+            && raw
+                .mirror
+                .to
+                .trim()
+                .eq_ignore_ascii_case(raw.mirror.from.trim())
+        {
+            errors.push("mirror.from and mirror.to are the same device, which would loop the sound back on itself".into());
+        }
+
+        let mut routes = Vec::new();
+        for r in raw.route {
+            if r.app.trim().is_empty() || r.device.trim().is_empty() {
+                errors.push("A [[route]] needs both app and device".into());
+                continue;
+            }
+            routes.push(Route {
+                app: normalize_exe(&r.app),
+                device: r.device.trim().to_string(),
+            });
+        }
+
+        let mut bindings = Vec::new();
+        for (key, action_text) in &raw.hotkeys {
+            let hotkey = match Hotkey::parse(key) {
+                Ok(h) => h,
+                Err(e) => {
+                    errors.push(format!("Hotkey {e}"));
+                    continue;
+                }
+            };
+            if bindings.iter().any(|b: &Binding| b.hotkey == hotkey) {
+                errors.push(format!("{hotkey} is set twice"));
+                continue;
+            }
+            match parse_actions(action_text, &channels) {
+                Ok(actions) => bindings.push(Binding {
+                    hotkey,
+                    text: action_text.trim().to_string(),
+                    actions,
+                }),
+                Err(e) => errors.push(format!("{key}: {e}")),
+            }
+        }
+
+        if !errors.is_empty() {
+            return Err(ConfigError(errors));
+        }
+        Ok(Config {
+            step: raw.general.step,
+            osd: raw.general.osd,
+            channels,
+            mirror: MirrorConfig {
+                enabled: raw.mirror.enabled,
+                from: raw.mirror.from.trim().to_string(),
+                to: raw.mirror.to.trim().to_string(),
+                volume: raw.mirror.volume,
+            },
+            routes,
+            outputs: raw
+                .outputs
+                .cycle
+                .into_iter()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect(),
+            bindings,
+        })
+    }
+
+    pub fn channel_index(&self, name: &str) -> Option<usize> {
+        self.channels
+            .iter()
+            .position(|c| c.name.eq_ignore_ascii_case(name))
+    }
+}
+
+fn parse_target(word: Option<&str>, channels: &[Channel]) -> Result<Target, String> {
+    let w = word.ok_or("needs a channel name, or mirror")?;
+    if w.eq_ignore_ascii_case("mirror") {
+        return Ok(Target::Mirror);
+    }
+    channels
+        .iter()
+        .position(|c| c.name.eq_ignore_ascii_case(w))
+        .map(Target::Channel)
+        .ok_or_else(|| {
+            let names: Vec<&str> = channels.iter().map(|c| c.name.as_str()).collect();
+            format!(
+                "there's no channel called \"{w}\" (channels: {}, or mirror)",
+                names.join(", ")
+            )
+        })
+}
+
+/// Parses `up Game; down Discord` into actions. Channel names may contain
+/// spaces, so everything after the verb is the name.
+pub fn parse_actions(text: &str, channels: &[Channel]) -> Result<Vec<Action>, String> {
+    let mut out = Vec::new();
+    for part in text.split(';').map(str::trim).filter(|p| !p.is_empty()) {
+        let (verb, rest) = match part.split_once(char::is_whitespace) {
+            Some((v, r)) => (v, Some(r.trim())),
+            None => (part, None),
+        };
+        let action = match verb.to_ascii_lowercase().as_str() {
+            "up" => Action::Up(parse_target(rest, channels)?),
+            "down" => Action::Down(parse_target(rest, channels)?),
+            "mute" => Action::ToggleMute(parse_target(rest, channels)?),
+            "set" => {
+                let rest = rest.ok_or("set needs a channel and a level, like: set Discord 40")?;
+                let (name, level) = rest.rsplit_once(char::is_whitespace).ok_or("set needs a channel and a level, like: set Discord 40")?;
+                let level: u8 = level.trim().trim_end_matches('%').parse().map_err(|_| format!("\"{level}\" isn't a level from 0 to 100"))?;
+                if level > 100 {
+                    return Err(format!("{level} is more than 100"));
+                }
+                Action::Set(parse_target(Some(name.trim()), channels)?, level)
+            }
+            "mirror" if rest.is_none() || rest.is_some_and(|r| r.eq_ignore_ascii_case("toggle")) => Action::ToggleMirror,
+            "output" if rest.is_some_and(|r| r.eq_ignore_ascii_case("next")) => Action::NextOutput,
+            "reload" if rest.is_none() => Action::Reload,
+            _ => return Err(format!("\"{part}\" isn't an action I know (try up, down, mute, set, mirror, output next, reload)")),
+        };
+        out.push(action);
+    }
+    if out.is_empty() {
+        return Err("has no action".into());
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_config_is_valid() {
+        let c = Config::parse(DEFAULT_CONFIG).unwrap_or_else(|e| panic!("{e}"));
+        assert!(c.channel_index("game").is_some());
+        assert!(c.channel_index("Discord").is_some());
+        assert!(!c.bindings.is_empty());
+        assert!(
+            !c.mirror.enabled,
+            "dual output stays off until the user names their speakers"
+        );
+    }
+
+    #[test]
+    fn empty_file_is_fine() {
+        let c = Config::parse("").unwrap();
+        assert_eq!(c.step, 5);
+        assert!(c.channels.is_empty());
+        assert_eq!(c.mirror.from, "default");
+    }
+
+    #[test]
+    fn parses_channels_and_rules() {
+        let c = Config::parse(
+            r#"
+            [[channel]]
+            name = "Game"
+            apps = ["@focused"]
+            [[channel]]
+            name = "Chat"
+            apps = ["Discord.exe", "C:\\Apps\\TeamSpeak.EXE"]
+            volume = 60
+            [[channel]]
+            name = "Rest"
+            apps = ["@other", "@system"]
+            "#,
+        )
+        .unwrap();
+        assert_eq!(c.channels[0].apps, vec![AppRule::Focused]);
+        assert_eq!(
+            c.channels[1].apps,
+            vec![
+                AppRule::Exe("discord".into()),
+                AppRule::Exe("teamspeak".into())
+            ]
+        );
+        assert_eq!(c.channels[1].volume, Some(60));
+        assert_eq!(c.channels[2].apps, vec![AppRule::Other, AppRule::System]);
+    }
+
+    #[test]
+    fn parses_actions() {
+        let c = Config::parse(
+            r#"
+            [[channel]]
+            name = "Game"
+            apps = ["@focused"]
+            [[channel]]
+            name = "Voice Chat"
+            apps = ["discord"]
+            [hotkeys]
+            "Ctrl+Alt+Left" = "down Game; up voice chat"
+            "Ctrl+Alt+M" = "mute Voice Chat"
+            "Ctrl+Alt+9" = "set Voice Chat 40%"
+            "Ctrl+Alt+D" = "mirror"
+            "Ctrl+Alt+S" = "down mirror"
+            "Ctrl+Alt+O" = "output next"
+            "Ctrl+Alt+R" = "reload"
+            "#,
+        )
+        .unwrap();
+        let find = |k: &str| {
+            c.bindings
+                .iter()
+                .find(|b| b.hotkey == Hotkey::parse(k).unwrap())
+                .unwrap()
+                .actions
+                .clone()
+        };
+        assert_eq!(
+            find("Ctrl+Alt+Left"),
+            vec![
+                Action::Down(Target::Channel(0)),
+                Action::Up(Target::Channel(1))
+            ]
+        );
+        assert_eq!(
+            find("Ctrl+Alt+M"),
+            vec![Action::ToggleMute(Target::Channel(1))]
+        );
+        assert_eq!(
+            find("Ctrl+Alt+9"),
+            vec![Action::Set(Target::Channel(1), 40)]
+        );
+        assert_eq!(find("Ctrl+Alt+D"), vec![Action::ToggleMirror]);
+        assert_eq!(find("Ctrl+Alt+S"), vec![Action::Down(Target::Mirror)]);
+        assert_eq!(find("Ctrl+Alt+O"), vec![Action::NextOutput]);
+        assert_eq!(find("Ctrl+Alt+R"), vec![Action::Reload]);
+    }
+
+    #[test]
+    fn collects_every_mistake() {
+        let err = Config::parse(
+            r#"
+            [general]
+            step = 0
+            [[channel]]
+            name = "Game"
+            apps = ["@nope"]
+            [[channel]]
+            name = "game"
+            apps = ["discord"]
+            [[channel]]
+            name = "Chat"
+            apps = ["Discord.exe"]
+            [mirror]
+            enabled = true
+            [hotkeys]
+            "Ctrl+Alt+Up" = "up Nothing"
+            "Hyper+X" = "up Game"
+            "Ctrl+Alt+Down" = "jump Game"
+            "#,
+        )
+        .unwrap_err();
+        let all = err.to_string();
+        for needle in [
+            "general.step",
+            "@nope",
+            "two channels named",
+            "discord.exe is in both",
+            "mirror.to",
+            "no channel called \"Nothing\"",
+            "Hyper",
+            "jump Game",
+        ] {
+            assert!(all.contains(needle), "missing {needle:?} in:\n{all}");
+        }
+    }
+
+    #[test]
+    fn rejects_mirror_loop_and_unknown_keys() {
+        assert!(
+            Config::parse("[mirror]\nfrom = \"Speakers\"\nto = \"speakers\"")
+                .unwrap_err()
+                .to_string()
+                .contains("loop")
+        );
+        assert!(Config::parse("[general]\nstepp = 5").is_err());
+    }
+
+    #[test]
+    fn same_key_twice_in_different_spelling() {
+        let e =
+            Config::parse("[hotkeys]\n\"Ctrl+Alt+R\" = \"reload\"\n\"alt+ctrl+r\" = \"reload\"")
+                .unwrap_err();
+        assert!(e.to_string().contains("set twice"), "{e}");
+    }
+}

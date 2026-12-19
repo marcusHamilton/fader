@@ -1,0 +1,67 @@
+# Fader settings. Edit, save, then pick "Reload settings" from the tray menu
+# (or press Ctrl+Alt+R). If something is wrong, Fader tells you what and keeps
+# the last good settings.
+
+[general]
+step = 5        # how many percent each volume key moves
+osd = true      # show a small level popup when a hotkey changes something
+
+# Channels are groups of apps that share a volume key.
+# Apps go by their exe name (look in Task Manager > Details).
+#   "@focused"  the app in the front window, i.e. your game while you play it
+#   "@other"    every app not named in another channel
+#   "@system"   Windows' own sounds
+# "volume" is optional: apps in the channel start at that level when they open.
+
+[[channel]]
+name = "Game"
+apps = ["@focused"]
+
+[[channel]]
+name = "Discord"
+apps = ["Discord.exe"]
+
+[[channel]]
+name = "Music"
+apps = ["Spotify.exe"]
+
+# Dual output: play everything from one device on a second one as well.
+# Device names can be part of the name Windows shows, e.g. "Speakers" or
+# "Realtek". "default" means whatever Windows is using now.
+# Toggle with the hotkey below or from the tray menu.
+[mirror]
+enabled = false
+from = "default"
+to = "Speakers"
+volume = 100      # the second device's own level; "up mirror" and "down mirror" change it
+
+# Split: always send an app to a particular device, whatever the default is.
+# Uses the same Windows setting as Settings > Sound > Volume mixer. Some apps
+# only move after they restart. Delete the # to use it.
+# [[route]]
+# app = "Discord.exe"
+# device = "Headphones"
+
+# Devices that "output next" steps through as the Windows default.
+[outputs]
+cycle = ["Headphones", "Speakers"]
+
+# Hotkeys work while you play. Actions:
+#   up <channel>, down <channel>, mute <channel>, set <channel> <0-100>
+#   mirror                  turn dual output on or off
+#   up mirror, down mirror  the second device's level, mute mirror silences it
+#   output next             switch the Windows default device
+#   reload                  read this file again
+# Join actions with ";" to do several at once.
+[hotkeys]
+"Ctrl+Alt+Up" = "up Game"
+"Ctrl+Alt+Down" = "down Game"
+"Ctrl+Alt+PageUp" = "up Discord"
+"Ctrl+Alt+PageDown" = "down Discord"
+"Ctrl+Alt+Left" = "down Game; up Discord"
+"Ctrl+Alt+Right" = "up Game; down Discord"
+"Ctrl+Alt+End" = "mute Discord"
+"Ctrl+Alt+Home" = "mute Game"
+"Ctrl+Alt+D" = "mirror"
+"Ctrl+Alt+O" = "output next"
+"Ctrl+Alt+R" = "reload"

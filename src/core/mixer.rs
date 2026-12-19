@@ -1,0 +1,272 @@
+//! Which app sessions belong to which channel, and how a hotkey press moves a
+//! level. Pure logic: the Windows side feeds it what's playing right now.
+
+use crate::core::config::{AppRule, Channel};
+use std::collections::HashSet;
+
+/// One app making (or able to make) sound, as Windows reports it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionInfo {
+    pub pid: u32,
+    /// Lowercased exe name without `.exe`, e.g. `discord`.
+    pub exe: String,
+    pub system: bool,
+}
+
+/// `C:\Games\Foo\Foo-Win64.EXE` -> `foo-win64`.
+pub fn normalize_exe(name: &str) -> String {
+    let file = name.trim().rsplit(['\\', '/']).next().unwrap_or("");
+    let lower = file.to_ascii_lowercase();
+    lower
+        .strip_suffix(".exe")
+        .map(str::to_string)
+        .unwrap_or(lower)
+}
+
+/// Windows puts the app's path in each session's id, e.g.
+/// `{0.0.0.00000000}.{guid}|\Device\HarddiskVolume3\Games\Foo.exe%b{guid}`.
+/// Reading it from there works even for games whose anti-cheat stops other
+/// programs from looking at the process.
+pub fn exe_from_session_id(id: &str) -> Option<String> {
+    let (_, rest) = id.split_once('|')?;
+    let path = rest.split("%b").next()?;
+    if path.is_empty() || !path.to_ascii_lowercase().ends_with(".exe") {
+        return None;
+    }
+    Some(normalize_exe(path))
+}
+
+/// Apps that own a window but are never the thing you mean by "game".
+const NOT_A_GAME: &[&str] = &[
+    "explorer",
+    "fader",
+    "shellexperiencehost",
+    "searchhost",
+    "startmenuexperiencehost",
+    "applicationframehost",
+];
+
+pub struct Matcher<'a> {
+    channels: &'a [Channel],
+    claimed: HashSet<&'a str>,
+}
+
+impl<'a> Matcher<'a> {
+    pub fn new(channels: &'a [Channel]) -> Self {
+        let claimed = channels
+            .iter()
+            .flat_map(|c| c.apps.iter())
+            .filter_map(|a| match a {
+                AppRule::Exe(e) => Some(e.as_str()),
+                _ => None,
+            })
+            .collect();
+        Matcher { channels, claimed }
+    }
+
+    pub fn rule_matches(&self, rule: &AppRule, s: &SessionInfo, focused_exe: Option<&str>) -> bool {
+        match rule {
+            AppRule::System => s.system,
+            _ if s.system => false,
+            AppRule::Exe(e) => *e == s.exe,
+            AppRule::Other => !self.claimed.contains(s.exe.as_str()),
+            AppRule::Focused => {
+                focused_exe == Some(s.exe.as_str())
+                    && !self.claimed.contains(s.exe.as_str())
+                    && !NOT_A_GAME.contains(&s.exe.as_str())
+            }
+        }
+    }
+
+    pub fn channel_matches(
+        &self,
+        channel: usize,
+        s: &SessionInfo,
+        focused_exe: Option<&str>,
+    ) -> bool {
+        self.channels[channel]
+            .apps
+            .iter()
+            .any(|r| self.rule_matches(r, s, focused_exe))
+    }
+
+    /// The first channel that names this session's app outright. Used to give a
+    /// newly started app its channel's starting level.
+    pub fn named_channel(&self, s: &SessionInfo) -> Option<usize> {
+        if s.system {
+            return self
+                .channels
+                .iter()
+                .position(|c| c.apps.contains(&AppRule::System));
+        }
+        self.channels
+            .iter()
+            .position(|c| {
+                c.apps
+                    .iter()
+                    .any(|a| matches!(a, AppRule::Exe(e) if *e == s.exe))
+            })
+            .or_else(|| {
+                self.channels
+                    .iter()
+                    .position(|c| c.apps.contains(&AppRule::Other))
+            })
+    }
+}
+
+/// Moves a 0.0–1.0 level by one step, landing on whole multiples of the step
+/// so that 47% up by 5 becomes 50%, not 52%.
+pub fn step_level(current: f32, step: u8, up: bool) -> f32 {
+    let step = step.max(1) as i32;
+    let pct = (current.clamp(0.0, 1.0) * 100.0).round() as i32;
+    let next = if up {
+        (pct / step + 1) * step
+    } else {
+        ((pct + step - 1) / step - 1) * step
+    };
+    next.clamp(0, 100) as f32 / 100.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::config::Channel;
+
+    fn s(pid: u32, exe: &str) -> SessionInfo {
+        SessionInfo {
+            pid,
+            exe: exe.into(),
+            system: false,
+        }
+    }
+
+    fn channels() -> Vec<Channel> {
+        vec![
+            Channel {
+                name: "Game".into(),
+                apps: vec![AppRule::Focused],
+                volume: None,
+            },
+            Channel {
+                name: "Discord".into(),
+                apps: vec![AppRule::Exe("discord".into())],
+                volume: Some(60),
+            },
+            Channel {
+                name: "Music".into(),
+                apps: vec![AppRule::Exe("spotify".into())],
+                volume: None,
+            },
+            Channel {
+                name: "Rest".into(),
+                apps: vec![AppRule::Other],
+                volume: Some(30),
+            },
+            Channel {
+                name: "Dings".into(),
+                apps: vec![AppRule::System],
+                volume: None,
+            },
+        ]
+    }
+
+    #[test]
+    fn normalizes_exe_names() {
+        assert_eq!(normalize_exe("Discord.exe"), "discord");
+        assert_eq!(
+            normalize_exe(r"C:\Games\Cyberpunk 2077\bin\x64\Cyberpunk2077.EXE"),
+            "cyberpunk2077"
+        );
+        assert_eq!(normalize_exe("/opt/thing"), "thing");
+        assert_eq!(normalize_exe("spotify"), "spotify");
+    }
+
+    #[test]
+    fn exe_from_session_ids() {
+        assert_eq!(
+            exe_from_session_id(r"{0.0.0.00000000}.{5f2c}|\Device\HarddiskVolume3\Program Files\Riot Games\VALORANT-Win64-Shipping.exe%b{00000000-0000-0000-0000-000000000000}").as_deref(),
+            Some("valorant-win64-shipping")
+        );
+        assert_eq!(
+            exe_from_session_id(
+                r"{0.0.0.00000000}.{5f2c}|#%b{A9EF3FD9-4240-455E-A4D5-F2B3301887B2}"
+            ),
+            None,
+            "system sounds"
+        );
+        assert_eq!(exe_from_session_id("garbage"), None);
+    }
+
+    #[test]
+    fn focused_matches_the_front_app_but_never_a_named_one() {
+        let ch = channels();
+        let m = Matcher::new(&ch);
+        assert!(m.channel_matches(0, &s(1, "eldenring"), Some("eldenring")));
+        assert!(!m.channel_matches(0, &s(1, "eldenring"), Some("chrome")));
+        // Alt-tabbing to Discord must not let the game keys change Discord.
+        assert!(!m.channel_matches(0, &s(2, "discord"), Some("discord")));
+        assert!(!m.channel_matches(0, &s(3, "explorer"), Some("explorer")));
+        assert!(!m.channel_matches(0, &s(1, "eldenring"), None));
+    }
+
+    #[test]
+    fn named_other_and_system() {
+        let ch = channels();
+        let m = Matcher::new(&ch);
+        let sys = SessionInfo {
+            pid: 0,
+            exe: String::new(),
+            system: true,
+        };
+        assert!(m.channel_matches(1, &s(2, "discord"), None));
+        assert!(!m.channel_matches(1, &s(2, "discordptb"), None));
+        assert!(m.channel_matches(3, &s(4, "chrome"), None));
+        assert!(!m.channel_matches(3, &s(2, "discord"), None));
+        assert!(
+            !m.channel_matches(3, &sys, None),
+            "system sounds aren't 'other' apps"
+        );
+        assert!(m.channel_matches(4, &sys, None));
+        assert!(!m.channel_matches(1, &sys, None));
+    }
+
+    #[test]
+    fn named_channel_for_starting_levels() {
+        let ch = channels();
+        let m = Matcher::new(&ch);
+        assert_eq!(m.named_channel(&s(2, "discord")), Some(1));
+        assert_eq!(m.named_channel(&s(5, "chrome")), Some(3));
+        assert_eq!(
+            m.named_channel(&SessionInfo {
+                pid: 0,
+                exe: String::new(),
+                system: true
+            }),
+            Some(4)
+        );
+        let only_named = vec![Channel {
+            name: "D".into(),
+            apps: vec![AppRule::Exe("discord".into())],
+            volume: None,
+        }];
+        assert_eq!(
+            Matcher::new(&only_named).named_channel(&s(5, "chrome")),
+            None
+        );
+    }
+
+    #[test]
+    fn steps_snap_to_the_grid() {
+        let p = |x: f32| (x * 100.0).round() as i32;
+        assert_eq!(p(step_level(0.47, 5, true)), 50);
+        assert_eq!(p(step_level(0.47, 5, false)), 45);
+        assert_eq!(p(step_level(0.50, 5, true)), 55);
+        assert_eq!(p(step_level(0.50, 5, false)), 45);
+        assert_eq!(p(step_level(0.98, 5, true)), 100);
+        assert_eq!(p(step_level(1.0, 5, true)), 100);
+        assert_eq!(p(step_level(0.02, 5, false)), 0);
+        assert_eq!(p(step_level(0.0, 5, false)), 0);
+        assert_eq!(p(step_level(0.33, 10, true)), 40);
+        assert_eq!(p(step_level(0.333, 1, true)), 34);
+    }
+}

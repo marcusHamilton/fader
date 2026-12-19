@@ -1,0 +1,57 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  core-tests:
+    name: Core tests (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
+
+  windows:
+    name: Windows build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
+      - run: cargo build --release
+      - name: Smoke test the exe
+        shell: pwsh
+        run: |
+          $exe = "target\release\fader.exe"
+          function Run($argList) {
+            $p = Start-Process -FilePath $exe -ArgumentList $argList -Wait -PassThru -NoNewWindow `
+              -RedirectStandardOutput out.txt -RedirectStandardError err.txt
+            Get-Content out.txt, err.txt
+            return $p.ExitCode
+          }
+          if ((Run '--check fader.toml') -ne 0) { throw "default settings failed the check" }
+          if ((Run '--help') -ne 0) { throw "--help failed" }
+          # CI machines usually have no sound card; these must still exit cleanly.
+          Run '--devices' | Out-Null
+          Run '--apps' | Out-Null
+          (Get-Item $exe).Length / 1KB | ForEach-Object { "fader.exe is {0:N0} KB" -f $_ }
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory dist | Out-Null
+          Copy-Item target\release\fader.exe, fader.toml, README.md dist\
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fader-windows-x64
+          path: dist/
