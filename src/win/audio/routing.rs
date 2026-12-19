@@ -8,7 +8,7 @@
 
 use crate::core::devices::per_app_device_id;
 use std::ffi::c_void;
-use windows::core::{IUnknown, IUnknown_Vtbl, Result, HRESULT, HSTRING};
+use windows::core::{IUnknown, Result, HRESULT, HSTRING};
 use windows::Win32::Media::Audio::{eConsole, eMultimedia, eRender, EDataFlow, ERole};
 use windows::Win32::System::WinRT::RoGetActivationFactory;
 

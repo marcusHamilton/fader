@@ -347,7 +347,7 @@ impl Painter<'_> {
 
     fn circle(&self, cx: f32, cy: f32, radius: f32, fill: Color, stroke: Option<Color>) {
         let disc = D2D1_ELLIPSE {
-            point: windows_numerics::Vector2 { X: cx, Y: cy },
+            point: windows_numerics::Vector2 { x: cx, y: cy },
             radiusX: radius,
             radiusY: radius,
         };

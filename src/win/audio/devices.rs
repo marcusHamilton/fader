@@ -4,7 +4,7 @@
 
 use crate::core::devices::DeviceInfo;
 use crate::win::util::{pcwstr, take_pwstr, wide};
-use windows::core::{IUnknown, IUnknown_Vtbl, Result, GUID, HRESULT, PCWSTR};
+use windows::core::{IUnknown, Result, GUID, HRESULT, PCWSTR};
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::{

@@ -75,7 +75,7 @@ fn split_https(url: &str) -> Result<(String, String), String> {
 fn last_error(what: &str) -> String {
     format!(
         "Couldn't reach GitHub ({what}: {})",
-        windows::core::Error::from_win32().message()
+        windows::core::Error::from_thread().message()
     )
 }
 
