@@ -166,6 +166,14 @@ pub struct SettingsView {
     pub start_with_windows: bool,
     pub popup: bool,
     pub version: String,
+    /// The result of the last export or import.
+    pub message: Option<Notice>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Notice {
+    pub text: String,
+    pub error: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -218,6 +226,8 @@ pub enum Hit {
     StartupSwitch,
     PopupSwitch,
     OpenFile,
+    Export,
+    Import,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -740,7 +750,75 @@ fn layout_settings(l: &mut Layout, v: &SettingsView, t: &Theme, ui: &Interaction
         color: t.text2,
     });
     l.hits.push((file, Hit::OpenFile));
-    y = file.bottom() + 6.0;
+    y = file.bottom() + GAP;
+
+    // Back up or move a setup: the whole settings file in one go.
+    let card = Rect::new(PAD, y, w, row_h);
+    l.prims.push(Prim::Rect {
+        r: card,
+        radius: 10.0,
+        fill: t.card,
+        stroke: Some(t.border),
+    });
+    l.prims.push(Prim::Text {
+        r: Rect::new(card.x + 16.0, card.y + 12.0, card.w - 200.0, 20.0),
+        text: "Back up or move".into(),
+        size: 13.5,
+        bold: true,
+        color: t.text,
+        align: Align::Left,
+    });
+    l.prims.push(Prim::Text {
+        r: Rect::new(card.x + 16.0, card.y + 32.0, card.w - 200.0, 18.0),
+        text: "Groups, keys and devices".into(),
+        size: 12.0,
+        bold: false,
+        color: t.text2,
+        align: Align::Left,
+    });
+    for (k, (label, hit)) in [("Import", Hit::Import), ("Export", Hit::Export)]
+        .into_iter()
+        .enumerate()
+    {
+        let r = Rect::new(
+            card.right() - 14.0 - (k as f32 + 1.0) * 80.0 - k as f32 * 8.0,
+            card.center_y() - 16.0,
+            80.0,
+            32.0,
+        );
+        let hov = ui.hover == Some(hit);
+        l.prims.push(Prim::Rect {
+            r,
+            radius: 16.0,
+            fill: if hov { t.card_hover } else { t.bg },
+            stroke: Some(t.border),
+        });
+        l.prims.push(Prim::Text {
+            r,
+            text: label.into(),
+            size: 12.5,
+            bold: true,
+            color: t.text,
+            align: Align::Center,
+        });
+        l.hits.push((r, hit));
+    }
+    y = card.bottom() + 6.0;
+    if let Some(msg) = &v.message {
+        l.prims.push(Prim::Text {
+            r: Rect::new(PAD + 4.0, y, w - 8.0, 22.0),
+            text: msg.text.clone(),
+            size: 12.0,
+            bold: false,
+            color: if msg.error {
+                DANGER
+            } else {
+                channel_color("", 0)
+            },
+            align: Align::Left,
+        });
+        y += 24.0;
+    }
 
     l.prims.push(Prim::Text {
         r: Rect::new(PAD + 4.0, y, w - 8.0, 26.0),
@@ -1653,9 +1731,19 @@ mod tests {
             start_with_windows: false,
             popup: true,
             version: "Fader 0.1.0".into(),
+            message: Some(Notice {
+                text: "Imported".into(),
+                error: false,
+            }),
         };
         let l = lay(&Screen::Settings(v));
+        assert!(l
+            .prims
+            .iter()
+            .any(|p| matches!(p, Prim::Text { text, .. } if text == "Imported")));
         for h in [
+            Hit::Export,
+            Hit::Import,
             Hit::Back,
             Hit::StartupSwitch,
             Hit::PopupSwitch,

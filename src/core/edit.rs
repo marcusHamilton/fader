@@ -315,6 +315,35 @@ impl Config {
     }
 }
 
+/// Checks a settings file someone wants to import. Returns the settings, or
+/// a message that says what's wrong in plain words.
+pub fn import_settings(text: &str) -> Result<Config, String> {
+    if text.len() > 1_000_000 {
+        return Err("That file is too big to be Fader settings.".into());
+    }
+    if text.trim().is_empty() {
+        return Err("That file is empty.".into());
+    }
+    Config::parse(text).map_err(|e| {
+        let first: Vec<&str> = e.0.iter().map(String::as_str).take(2).collect();
+        format!(
+            "That file can't be used: {}",
+            first.join(" ").lines().next().unwrap_or("")
+        )
+    })
+}
+
+/// A one-line summary of imported settings.
+pub fn describe(c: &Config) -> String {
+    let groups = c.channels.len();
+    let keys = c.bindings.len();
+    format!(
+        "Imported {groups} group{} and {keys} hotkey{}.",
+        if groups == 1 { "" } else { "s" },
+        if keys == 1 { "" } else { "s" }
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -467,6 +496,24 @@ mod tests {
         let back = Config::parse(&c.to_toml()).unwrap();
         assert!(back.start_with_windows);
         assert!(!back.osd);
+    }
+
+    #[test]
+    fn import_checks_the_file() {
+        let c = import_settings(DEFAULT_CONFIG).unwrap();
+        assert_eq!(describe(&c), "Imported 2 groups and 11 hotkeys.");
+        assert_eq!(import_settings("  \n").unwrap_err(), "That file is empty.");
+        let e = import_settings("[general]\nstep = 0").unwrap_err();
+        assert!(
+            e.starts_with("That file can't be used:") && e.contains("step"),
+            "{e}"
+        );
+        assert!(import_settings("<html>not toml</html>").is_err());
+        // An exported file comes back exactly.
+        let mut c = cfg();
+        c.apply(Edit::AddGroup).unwrap();
+        let back = import_settings(&c.to_toml()).unwrap();
+        same(&c, &back);
     }
 
     #[test]

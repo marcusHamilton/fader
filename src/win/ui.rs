@@ -250,12 +250,34 @@ pub fn show_menu(hwnd: HWND, items: &[MenuItem]) -> u32 {
 
 /// The Windows "open file" box, for picking an app's exe.
 pub fn choose_exe(owner: HWND) -> Option<String> {
+    file_dialog(
+        owner,
+        "Apps (*.exe)\0*.exe\0",
+        "Choose an app for this group",
+        None,
+    )
+}
+
+/// The Windows "open file" (or, with `save_as`, "save as") box.
+pub fn file_dialog(
+    owner: HWND,
+    filter: &str,
+    title: &str,
+    save_as: Option<&str>,
+) -> Option<String> {
     use windows::Win32::UI::Controls::Dialogs::{
-        GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OPENFILENAMEW,
+        GetOpenFileNameW, GetSaveFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR,
+        OFN_OVERWRITEPROMPT, OPENFILENAMEW,
     };
-    let filter = wide("Apps (*.exe)\0*.exe\0");
-    let title = wide("Choose an app for this group");
+    let filter = wide(filter);
+    let title = wide(title);
+    let ext = wide("toml");
     let mut buf = vec![0u16; 1024];
+    if let Some(name) = save_as {
+        for (i, u) in name.encode_utf16().take(1000).enumerate() {
+            buf[i] = u;
+        }
+    }
     let mut ofn = OPENFILENAMEW {
         lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
         hwndOwner: owner,
@@ -263,13 +285,28 @@ pub fn choose_exe(owner: HWND) -> Option<String> {
         lpstrFile: windows::core::PWSTR(buf.as_mut_ptr()),
         nMaxFile: buf.len() as u32,
         lpstrTitle: pcwstr(&title),
-        Flags: OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR,
+        lpstrDefExt: if save_as.is_some() {
+            pcwstr(&ext)
+        } else {
+            PCWSTR::null()
+        },
+        Flags: OFN_NOCHANGEDIR
+            | if save_as.is_some() {
+                OFN_OVERWRITEPROMPT
+            } else {
+                OFN_FILEMUSTEXIST
+            },
         ..Default::default()
     };
-    unsafe {
-        if !GetOpenFileNameW(&mut ofn).as_bool() {
-            return None;
+    let ok = unsafe {
+        if save_as.is_some() {
+            GetSaveFileNameW(&mut ofn).as_bool()
+        } else {
+            GetOpenFileNameW(&mut ofn).as_bool()
         }
+    };
+    if !ok {
+        return None;
     }
     let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
     Some(String::from_utf16_lossy(&buf[..end]))

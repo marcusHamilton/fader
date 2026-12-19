@@ -82,6 +82,8 @@ struct App {
     /// The last app in front that wasn't Windows' shell or Fader, so the
     /// "window in front" group still means your game while Fader's window is open.
     front: Option<String>,
+    /// What the last export or import did, shown on the Settings page.
+    settings_notice: Option<crate::core::view::Notice>,
     mirror: Option<Mirror>,
     mirror_level: u8,
     mirror_muted: bool,
@@ -192,6 +194,7 @@ pub fn run(args: Vec<String>) -> i32 {
         routing_failed: false,
         loaded_text,
         front: None,
+        settings_notice: None,
         mirror: None,
         mirror_level,
         mirror_muted: false,
@@ -1006,6 +1009,62 @@ impl App {
         }
     }
 
+    /// Writes the settings file as it is (comments and all) to `path`.
+    fn export_to(&self, path: &str) -> crate::core::view::Notice {
+        let text = self
+            .loaded_text
+            .clone()
+            .unwrap_or_else(|| self.config.to_toml());
+        match std::fs::write(path, text) {
+            Ok(()) => crate::core::view::Notice {
+                text: "Exported. Import it on any PC running Fader.".into(),
+                error: false,
+            },
+            Err(e) => crate::core::view::Notice {
+                text: format!("Couldn't save there: {e}"),
+                error: true,
+            },
+        }
+    }
+
+    /// Checks a settings file and, if it's good, makes it the settings in use.
+    /// The settings it replaces are kept as fader.backup.toml.
+    fn import_from(&mut self, path: &str) -> crate::core::view::Notice {
+        let text = match std::fs::read_to_string(path) {
+            Ok(t) => t,
+            Err(_) => {
+                return crate::core::view::Notice {
+                    text: "Couldn't read that file.".into(),
+                    error: true,
+                }
+            }
+        };
+        let config = match crate::core::edit::import_settings(&text) {
+            Ok(c) => c,
+            Err(msg) => {
+                return crate::core::view::Notice {
+                    text: msg,
+                    error: true,
+                }
+            }
+        };
+        if self.path.exists() {
+            let _ = std::fs::copy(&self.path, self.path.with_file_name("fader.backup.toml"));
+        }
+        if let Err(e) = std::fs::write(&self.path, &text) {
+            return crate::core::view::Notice {
+                text: format!("Couldn't save the settings: {e}"),
+                error: true,
+            };
+        }
+        self.reload();
+        log(format!("Imported settings from {path}"));
+        crate::core::view::Notice {
+            text: crate::core::edit::describe(&config),
+            error: false,
+        }
+    }
+
     fn open_flyout(&mut self) {
         if self.flyout.is_none() {
             self.flyout = Flyout::new();
@@ -1017,6 +1076,7 @@ impl App {
         if let Some(f) = &mut self.flyout {
             f.page = Page::Mixer;
         }
+        self.settings_notice = None;
         let screen = self.build_screen();
         if let Some(f) = &mut self.flyout {
             f.show(screen);
@@ -1170,6 +1230,7 @@ impl App {
                 start_with_windows: self.config.start_with_windows,
                 popup: self.config.osd,
                 version: format!("Fader {}", env!("CARGO_PKG_VERSION")),
+                message: self.settings_notice.clone(),
             }),
             Page::Group(c) => {
                 let Some(ch) = self.config.channels.get(c) else {
@@ -1323,6 +1384,30 @@ impl App {
                 true
             }
             UiCmd::Edit(e) => self.edit(e),
+            UiCmd::Export => {
+                let owner = self.flyout.as_ref().map(|f| f.hwnd).unwrap_or(self.hwnd);
+                if let Some(path) = ui::file_dialog(
+                    owner,
+                    "Fader settings (*.toml)\0*.toml\0",
+                    "Export Fader settings",
+                    Some("fader-settings.toml"),
+                ) {
+                    self.settings_notice = Some(self.export_to(&path));
+                }
+                true
+            }
+            UiCmd::Import => {
+                let owner = self.flyout.as_ref().map(|f| f.hwnd).unwrap_or(self.hwnd);
+                if let Some(path) = ui::file_dialog(
+                    owner,
+                    "Fader settings (*.toml)\0*.toml\0",
+                    "Import Fader settings",
+                    None,
+                ) {
+                    self.settings_notice = Some(self.import_from(&path));
+                }
+                true
+            }
             UiCmd::Recording(on) => {
                 // While a new key is being pressed, hotkeys mustn't fire.
                 self.unregister_hotkeys();
@@ -1700,6 +1785,51 @@ fn cli(args: &[String]) -> i32 {
                 }
             }
         }
+        "--export" | "--import" => {
+            let Some(file) = args.get(1) else {
+                println!("Give a file, e.g. fader {} fader-settings.toml", args[0]);
+                return 2;
+            };
+            let path = config_path();
+            if args[0] == "--export" {
+                match std::fs::copy(&path, file) {
+                    Ok(_) => {
+                        println!("Exported {} to {file}.", path.display());
+                        0
+                    }
+                    Err(e) => {
+                        println!("Couldn't export: {e}");
+                        1
+                    }
+                }
+            } else {
+                let text = std::fs::read_to_string(file).unwrap_or_default();
+                match crate::core::edit::import_settings(&text) {
+                    Ok(c) => {
+                        if path.exists() {
+                            let _ = std::fs::copy(&path, path.with_file_name("fader.backup.toml"));
+                        }
+                        match std::fs::write(&path, &text) {
+                            Ok(()) => {
+                                println!(
+                                    "{} If Fader is running, pick Reload settings.",
+                                    crate::core::edit::describe(&c)
+                                );
+                                0
+                            }
+                            Err(e) => {
+                                println!("Couldn't save the settings: {e}");
+                                1
+                            }
+                        }
+                    }
+                    Err(msg) => {
+                        println!("{msg}");
+                        1
+                    }
+                }
+            }
+        }
         "--key" => {
             for k in &args[1..] {
                 match Hotkey::parse(k) {
@@ -1719,6 +1849,10 @@ fn cli(args: &[String]) -> i32 {
             println!("  fader --apps          list apps playing sound and their channels");
             println!("  fader --check [file]  check the settings file");
             println!("  fader --check-mirror  try opening the dual output devices");
+            println!("  fader --export <file> save your settings to a file");
+            println!(
+                "  fader --import <file> use settings from a file (the old ones are backed up)"
+            );
             println!("\nSettings: {}", config_path().display());
             0
         }

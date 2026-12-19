@@ -65,6 +65,8 @@ pub enum UiCmd {
     ToggleMirror,
     OutputMenu,
     OpenSettings,
+    Export,
+    Import,
     AddAppMenu(usize),
     Edit(crate::core::edit::Edit),
     /// Hotkeys must be off while a new key is being recorded.
@@ -838,6 +840,8 @@ impl Flyout {
                     Some(Hit::Output) => cmds.push(UiCmd::OutputMenu),
                     Some(Hit::Settings) => self.go(Page::Settings, &mut cmds),
                     Some(Hit::OpenFile) => cmds.push(UiCmd::OpenSettings),
+                    Some(Hit::Export) => cmds.push(UiCmd::Export),
+                    Some(Hit::Import) => cmds.push(UiCmd::Import),
                     Some(Hit::StartupSwitch) => {
                         if let Some(Screen::Settings(v)) = &self.screen {
                             cmds.push(UiCmd::Edit(crate::core::edit::Edit::SetStartWithWindows(

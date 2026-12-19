@@ -440,6 +440,7 @@ fn main() {
         start_with_windows: true,
         popup: true,
         version: "Fader 0.1.0".into(),
+        message: None,
     });
     let hover_slider = Interaction {
         hover: Some(Hit::Slider(Slot::Channel(0))),
