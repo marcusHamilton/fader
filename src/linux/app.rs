@@ -543,10 +543,10 @@ impl App {
         if let Some(d) = self.dual.take() {
             // Back to the first output, before the combined device goes.
             let _ = pulse::set_default_sink(&d.from.name);
+            // Streams on the combined device are the ones on no real device.
+            let real: HashSet<u32> = pulse::sinks().iter().map(|k| k.index).collect();
             for s in pulse::streams() {
-                if s.owner_module != Some(d.module)
-                    && pulse::sinks().iter().all(|k| k.index != s.sink)
-                {
+                if s.owner_module != Some(d.module) && !real.contains(&s.sink) {
                     let _ = pulse::move_stream(s.index, &d.from.name);
                 }
             }
