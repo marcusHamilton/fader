@@ -52,6 +52,12 @@ volume = 100      # the second device's own level; "up mirror" and "down mirror"
 [outputs]
 cycle = ["Headphones", "Speakers"]
 
+# Updates: Fader checks for a new version at start and every 6 hours, and
+# with auto on, installs it by itself (checked against its SHA-256 first).
+# repo is where to look; leave it out to use the one Fader was built from.
+[updates]
+auto = true
+
 # Hotkeys work while you play. A key can be bare ("F8") or a combo
 # ("Shift+F8", "Ctrl+Alt+Up"). Modifiers: Ctrl, Alt, Shift, Win.
 # A bare F key is taken from every app while Fader runs, so pick ones your

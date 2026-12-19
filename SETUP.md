@@ -1,0 +1,169 @@
+# Setting up Fader
+
+## Windows
+
+### Install
+
+Run `Fader-<version>-setup.exe` from the newest release. It installs just for
+you (no admin prompt) into `%LOCALAPPDATA%\Programs\Fader`, adds Fader to the
+Start menu, and to Settings > Apps for uninstalling. Running a newer installer
+updates in place.
+
+Neither the installer nor the exe is code-signed yet, so SmartScreen warns the
+first time: pick **More info > Run anyway**.
+
+**Portable instead:** put `fader.exe` anywhere and run it. A `fader.toml` next
+to it makes it fully portable; otherwise settings live in
+`%APPDATA%\Fader\fader.toml`, made on first run.
+
+### Switching over from Voicemeeter
+
+1. Quit Voicemeeter.
+2. In Fader's window, click the output pill at the top and pick your real
+   headphones (or use Windows' sound settings).
+3. In Discord, set the output device to **Default**.
+4. Press F7 / F8. Everything else moves; Discord stays put.
+
+Fader runs in the tray, next to the clock. Double-click it to open the window,
+right-click it for the menu. Running Fader again from the Start menu opens the
+window of the copy that's already running.
+
+### Uninstall
+
+Settings > Apps > Fader > Uninstall. Your settings are kept unless you tick
+**Also remove my settings**. Uninstalling also stops it starting with Windows.
+
+## Linux
+
+Needs PipeWire (with `pipewire-pulse`) or PulseAudio, and `pactl`
+(`pulseaudio-utils` on Debian and Ubuntu). The window needs `libxkbcommon-x11`,
+which nearly every desktop already has; without it Fader runs without a window.
+
+```sh
+chmod +x fader
+./fader            # starts in the background and opens the window
+./fader open       # opens the window of the running Fader
+./fader quit
+```
+
+Settings: `~/.config/fader/fader.toml`. Log: `~/.local/state/fader/fader.log`.
+**Start when you log in** (on the Settings page) adds
+`~/.config/autostart/fader.desktop`, which starts it with `--background`.
+
+**Hotkeys on X11** work like on Windows. **On Wayland**, apps can't grab keys,
+so bind keys in your desktop's keyboard shortcuts (GNOME: Settings > Keyboard >
+Custom Shortcuts; KDE: Shortcuts > Custom) to commands such as:
+
+```sh
+fader do "down Everything"
+fader do "up Discord"
+fader do "down Everything; up Discord"
+fader do mirror
+```
+
+The "window in front" group needs X11 to know which window is in front.
+
+Export and import use your desktop's file dialog (zenity or kdialog). Without
+either, export saves to `~/fader-settings.toml` and import reads from there.
+
+## Groups and hotkeys
+
+Two groups to start: **Everything** (every app plus system sounds) and
+**Discord**.
+
+| Keys | Does |
+| --- | --- |
+| F7 / F8 | Everything quieter / louder |
+| Shift+F7 / Shift+F8 | Discord quieter / louder |
+| Ctrl+F7 / Ctrl+F8 | Mute Everything / mute Discord |
+| Ctrl+Alt+Left | Everything down, Discord up (hear your team) |
+| Ctrl+Alt+Right | Everything up, Discord down |
+| Ctrl+Alt+D | Dual output on or off |
+| Ctrl+Alt+O | Next output device in your list |
+| Ctrl+Alt+R | Reload settings |
+
+Change them in the window: **Edit groups**, pick a group, click a key and press
+the new one. A bare key is taken from every app while Fader runs, so bare keys
+are limited to F keys, media keys, Pause and Scroll Lock; anything else needs
+Ctrl or Alt.
+
+Apps that start later join their group at its current level. Turn on **Set
+this level when an app opens** in a group to give it a fixed starting level.
+
+## Dual output
+
+Set the second device in the settings file:
+
+```toml
+[mirror]
+from = "default"   # what you're listening on
+to = "Speakers"    # part of the second device's name
+volume = 100       # its own level
+```
+
+then turn it on from the window or with Ctrl+Alt+D. `fader --devices` lists
+the names. On Windows, `fader --check-mirror` opens both devices the way dual
+output does and says if anything's wrong, without playing a sound.
+
+On Windows the second device runs a little behind the first: planned at about
+25 ms with drivers that support Windows' low-latency mode, about 35 ms
+otherwise. On Linux the sound server keeps both in step.
+
+## Sending one app somewhere else
+
+```toml
+[[route]]
+app = "Discord.exe"
+device = "Headset"
+```
+
+Windows uses the same per-app output setting as Settings > Sound > Volume
+mixer. Some apps only move after they restart.
+
+## The settings file
+
+Everything above, and every hotkey action, is in `fader.toml`, which explains
+itself. The window saves changes there as you make them and keeps the version
+before as `fader.backup.toml`. If you edit the file by hand while Fader runs,
+use **Reload settings** (tray menu, Ctrl+Alt+R, or `fader reload` on Linux);
+the window won't save over hand edits it hasn't loaded.
+
+`fader --check` tells you if the file has a mistake, and `fader --apps` lists
+what's playing and which group each app is in.
+
+## Moving your setup
+
+**Settings > Export** saves your groups, hotkeys and devices to one file.
+**Import** on another computer (Windows or Linux) checks the file first, then
+uses it, keeping the settings it replaces as `fader.backup.toml`. From a
+terminal: `fader --export my-setup.toml` and `fader --import my-setup.toml`.
+
+## Updates
+
+Every change merged into `main` that passes the checks becomes a release with
+a `latest.json` listing each file's size and SHA-256. Fader looks for a newer
+release a minute after it starts and every 6 hours, and **Check now** on the
+Settings page looks right away. With **Update automatically** on, it downloads
+the new version, checks it against `latest.json`, swaps its own program file
+and restarts. Your settings aren't touched.
+
+`fader --check-update` does the same check from a terminal without installing.
+
+**If the repository is private**, GitHub only hands out its releases with a
+token. Create a fine-grained personal access token at GitHub > Settings >
+Developer settings, limited to this one repository with **Contents:
+Read-only**, and save it as a plain text file:
+
+- Windows: `%APPDATA%\Fader\update-token`
+- Linux: `~/.config/fader/update-token`
+
+The token never goes into `fader.toml`, so exports don't carry it. To update
+from a fork instead, set `repo = "you/fader"` under `[updates]`.
+
+Builds you make yourself say "local build" and don't check unless you set
+`repo`.
+
+## Logs
+
+Windows: `%APPDATA%\Fader\fader.log`. Linux: `~/.local/state/fader/fader.log`.
+Each is capped at 1 MB, with one older copy kept.

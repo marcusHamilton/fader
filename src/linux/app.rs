@@ -10,9 +10,11 @@ use crate::core::edit::{action_text, describe, import_settings, rule_label, Edit
 use crate::core::hotkey::Hotkey;
 use crate::core::mixer::{is_shell_app, ChannelLevels, Matcher};
 use crate::core::screens::{self, apply_action, Playing};
+use crate::core::update;
 use crate::core::view::{pretty_app, MirrorView, Notice, PickItem, PickerView, Screen, Slot};
 use crate::linux::ipc::{self, Request};
 use crate::linux::pulse::{self, Sink, Stream};
+use crate::linux::update as linux_update;
 use crate::linux::util::{self, log};
 use crate::linux::window::{desktop_theme, UiWindow};
 use crate::linux::x11::{exe_of, X11};
@@ -36,6 +38,10 @@ pub enum Msg {
     Request(Request),
     /// A file dialog closed: export (true) or import, and the file picked.
     File(bool, Option<String>),
+    /// An update check finished.
+    Checked(Result<Option<update::Manifest>, String>),
+    /// An update was downloaded, checked and put in place (or not).
+    Installed(Result<PathBuf, String>),
 }
 
 type Post = Arc<dyn Fn(Msg) + Send + Sync>;
@@ -81,17 +87,27 @@ struct App {
     drag: Option<(usize, Vec<u32>)>,
     send: Post,
     next_poll: Instant,
+    update: update::Status,
+    next_update_check: Instant,
     want_window: bool,
     quit: bool,
 }
 
 pub fn run(args: Vec<String>) -> i32 {
-    match args.first().map(String::as_str) {
-        None | Some("--background") => {}
-        Some(_) => return cli(&args),
+    if args.iter().any(|a| a != "--background" && a != "--updated") {
+        return cli(&args);
     }
-    let background = args.first().is_some_and(|a| a == "--background");
+    let background = args.iter().any(|a| a == "--background");
     let sock = util::socket_path();
+    if args.iter().any(|a| a == "--updated") {
+        // Started by an update: give the old copy a moment to exit.
+        for _ in 0..50 {
+            if ipc::send(&sock, "ping").is_err() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
     // Already running: show its window instead of starting again.
     if ipc::send(&sock, "ping").is_ok() {
         if !background {
@@ -217,6 +233,8 @@ impl App {
             drag: None,
             send,
             next_poll: Instant::now(),
+            update: update::Status::Idle,
+            next_update_check: Instant::now() + update::FIRST_CHECK,
             want_window: false,
             quit: false,
         };
@@ -754,12 +772,85 @@ impl App {
         }
     }
 
+    // ---- updates -------------------------------------------------------------
+
+    fn update_source(&self) -> Option<update::Source> {
+        update::source(&self.config.updates.repo, linux_update::token())
+    }
+
+    fn check_for_update(&mut self) {
+        if matches!(
+            self.update,
+            update::Status::Checking | update::Status::Installing
+        ) {
+            return;
+        }
+        let Some(src) = self.update_source() else {
+            self.update = update::Status::Off;
+            return;
+        };
+        self.update = update::Status::Checking;
+        let send = self.send.clone();
+        std::thread::spawn(move || {
+            let r = update::check(&linux_update::fetch, &src, update::current_build());
+            send(Msg::Checked(r));
+        });
+    }
+
+    fn install_update(&mut self, m: update::Manifest) {
+        let Some(src) = self.update_source() else {
+            return;
+        };
+        log(format!("Installing update {}", m.label()));
+        self.update = update::Status::Installing;
+        let send = self.send.clone();
+        std::thread::spawn(move || {
+            let r = update::download(&linux_update::fetch, &src, &m)
+                .and_then(|bytes| linux_update::install(&bytes));
+            send(Msg::Installed(r));
+        });
+    }
+
+    fn on_update(&mut self, m: Msg) {
+        match m {
+            Msg::Checked(Ok(None)) => self.update = update::Status::UpToDate,
+            Msg::Checked(Ok(Some(m))) => {
+                log(format!("Update available: {}", m.label()));
+                if self.config.updates.auto {
+                    self.install_update(m);
+                } else {
+                    self.update = update::Status::Available(m);
+                }
+            }
+            Msg::Checked(Err(e)) | Msg::Installed(Err(e)) => {
+                log(format!("Update: {e}"));
+                self.update = update::Status::Failed(e);
+            }
+            Msg::Installed(Ok(exe)) => {
+                log("Update installed; restarting");
+                notify("Fader updated", "The new version is running.");
+                linux_update::restart(&exe, self.win.is_some());
+                self.quit = true;
+            }
+            _ => {}
+        }
+        if let Some(w) = &self.win {
+            if w.ctl.page == Page::Settings {
+                self.refresh_window();
+            }
+        }
+    }
+
     // ---- the regular check -----------------------------------------------------
 
     /// Every 1.5 s: start levels for apps that just began playing, routes,
     /// and keeping the window current.
     fn poll(&mut self) {
         self.next_poll = Instant::now() + POLL;
+        if Instant::now() >= self.next_update_check {
+            self.next_update_check = Instant::now() + update::CHECK_EVERY;
+            self.check_for_update();
+        }
         let list = self.streams();
         let m = Matcher::new(&self.config.channels);
         let present: HashSet<u32> = list.iter().map(|s| s.index).collect();
@@ -938,6 +1029,7 @@ impl App {
                 &self.config,
                 "Start when you log in",
                 self.notice.clone(),
+                &self.update,
             )),
             Page::Picker(p) => Screen::Picker(self.picker(p)),
         }
@@ -1158,6 +1250,16 @@ impl App {
                 }
                 false
             }
+            UiCmd::UpdateAction => {
+                match std::mem::take(&mut self.update) {
+                    update::Status::Available(m) => self.install_update(m),
+                    other => {
+                        self.update = other;
+                        self.check_for_update();
+                    }
+                }
+                true
+            }
             UiCmd::Refresh => true,
         }
     }
@@ -1175,6 +1277,7 @@ impl App {
                     self.refresh_window();
                 }
             }
+            m @ (Msg::Checked(_) | Msg::Installed(_)) => self.on_update(m),
             Msg::Request(r) => {
                 let answer = self.on_request(&r.line, el);
                 let _ = r.reply.send(answer);
@@ -1436,6 +1539,41 @@ fn cli(args: &[String]) -> i32 {
                 }
             }
         }
+        "--check-update" => {
+            let repo = std::fs::read_to_string(util::config_path())
+                .ok()
+                .and_then(|t| Config::parse(&t).ok())
+                .map(|c| c.updates.repo)
+                .unwrap_or_default();
+            println!("{}", update::version_text());
+            let Some(src) = update::source(&repo, linux_update::token()) else {
+                println!("{}", update::Status::Off.text());
+                return 0;
+            };
+            println!(
+                "Looking in {}{}",
+                src.repo,
+                if src.token.is_some() {
+                    " with a token"
+                } else {
+                    ""
+                }
+            );
+            match update::check(&linux_update::fetch, &src, update::current_build()) {
+                Ok(None) => {
+                    println!("{}", update::Status::UpToDate.text());
+                    0
+                }
+                Ok(Some(m)) => {
+                    println!("{} is available: {}", m.label(), m.notes);
+                    0
+                }
+                Err(e) => {
+                    println!("{e}");
+                    1
+                }
+            }
+        }
         "--devices" => {
             let default = pulse::default_sink();
             for s in pulse::sinks() {
@@ -1565,6 +1703,7 @@ fn cli(args: &[String]) -> i32 {
                  fader --devices       list outputs\n\
                  fader --apps          list apps playing and their groups\n\
                  fader --check [FILE]  check a settings file\n\
+                 fader --check-update  look for a newer version\n\
                  fader --export FILE   save the settings to FILE\n\
                  fader --import FILE   use the settings in FILE\n\n\
                  Settings: {}\n\

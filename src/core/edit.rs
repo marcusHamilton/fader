@@ -40,6 +40,7 @@ pub enum Edit {
     Delete(usize),
     SetStartWithWindows(bool),
     SetPopup(bool),
+    SetAutoUpdate(bool),
 }
 
 /// What the OS's own sounds are called.
@@ -239,6 +240,10 @@ impl Config {
                 self.osd = on;
                 Ok(None)
             }
+            Edit::SetAutoUpdate(on) => {
+                self.updates.auto = on;
+                Ok(None)
+            }
             Edit::Delete(c) => {
                 check(self, c)?;
                 let touches = |a: &Action| matches!(a, Action::Up(Target::Channel(x)) | Action::Down(Target::Channel(x)) | Action::ToggleMute(Target::Channel(x)) | Action::Set(Target::Channel(x), _) if *x == c);
@@ -304,7 +309,7 @@ impl Config {
         for r in &self.routes {
             o.push_str(&format!(
                 "\n[[route]]\napp = {}\ndevice = {}\n",
-                q(&format!("{}.exe", r.app)),
+                q(&rule_text(&AppRule::Exe(r.app.clone()))),
                 q(&r.device)
             ));
         }
@@ -312,6 +317,10 @@ impl Config {
             "\n[outputs]\ncycle = {}\n",
             list(self.outputs.iter().cloned())
         ));
+        o.push_str(&format!("\n[updates]\nauto = {}\n", self.updates.auto));
+        if !self.updates.repo.is_empty() {
+            o.push_str(&format!("repo = {}\n", q(&self.updates.repo)));
+        }
         o.push_str("\n[hotkeys]\n");
         for b in &self.bindings {
             o.push_str(&format!(
@@ -502,7 +511,11 @@ mod tests {
         assert!(!c.start_with_windows, "off until you turn it on");
         c.apply(Edit::SetStartWithWindows(true)).unwrap();
         c.apply(Edit::SetPopup(false)).unwrap();
+        c.apply(Edit::SetAutoUpdate(false)).unwrap();
+        c.updates.repo = "someone/fader".into();
         let back = Config::parse(&c.to_toml()).unwrap();
+        assert!(!back.updates.auto);
+        assert_eq!(back.updates.repo, "someone/fader");
         assert!(back.start_with_windows);
         assert!(!back.osd);
     }

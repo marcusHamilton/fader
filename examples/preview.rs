@@ -91,8 +91,14 @@ fn main() {
         start_with_windows: true,
         startup_title: "Start with Windows".into(),
         popup: true,
-        version: "Fader 0.1.0".into(),
+        version: "Fader 0.1.0 (build 12)".into(),
         message: None,
+        updates: UpdatesView {
+            auto: true,
+            status: "You have the newest version".into(),
+            action: Some("Check now".into()),
+            error: false,
+        },
     });
     let hover_slider = Interaction {
         hover: Some(Hit::Slider(Slot::Channel(0))),

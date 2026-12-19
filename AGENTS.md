@@ -1,0 +1,130 @@
+# AGENTS.md
+
+How to work on Fader, for people and AI coding agents. Read it before you
+change anything. When a rule here and a habit of yours disagree, the rule wins.
+
+## What Fader is
+
+A tray app that sets per-app volume in groups, with global hotkeys, dual
+output and split output, for Windows and Linux. No virtual audio driver, no
+background CPU to speak of, one small binary. Every feature is judged against
+that: if it needs a driver, a service, a web view or a runtime, it doesn't
+belong here.
+
+## Layout
+
+```
+src/core/        platform-free logic, all of it tested
+  config.rs      the settings file: parse and check fader.toml
+  edit.rs        changes made in the window, and writing the file back
+  hotkey.rs      key names, combos, Windows key codes, X11 keysyms
+  mixer.rs       which app belongs to which group; levels and steps
+  drift.rs       the dual-output ring buffer and its clock correction
+  devices.rs     picking a device from a short name
+  view.rs        the window: layout primitives, pages, hit testing
+  controller.rs  what every click, drag, wheel and key does in the window
+  screens.rs     turning settings plus what's playing into screens
+  update.rs      release manifest, version checks, download checks
+src/win/         Windows: WASAPI, RegisterHotKey, Direct2D drawing, tray, WinHTTP
+src/linux/       Linux: pactl, X11 grabs, winit + softbuffer window, curl
+src/skia.rs      draws a core layout with tiny-skia (Linux and previews)
+installer/       NSIS script and icon
+examples/        preview.rs renders every screen to PNG
+```
+
+## The one big rule: logic lives in core
+
+Platform folders only do what needs the OS: read what's playing, set a level,
+grab a key, draw a rectangle, fetch a URL, swap a file. Anything that decides
+something (what a key does, which apps a group holds, what the window shows,
+whether an update is newer or a download is good) goes in `src/core` with a
+test. Windows and Linux then behave the same because they run the same code.
+
+If you find yourself writing the same `match` in `win/` and `linux/`, move it
+to core.
+
+## Performance and memory budgets
+
+| | Budget |
+| --- | --- |
+| Windows exe | under 1.2 MB release |
+| Linux binary | under 5 MB release |
+| Idle CPU | nothing between polls; the poll runs every 1.5 s and must stay cheap |
+| Background memory | under 10 MB on Linux; Windows similar |
+| Hotkey to level change | under 50 ms |
+| Window open | under 100 ms; first frame complete, no flicker |
+
+Habits that keep it there:
+
+- No new dependency without a reason that fits in one sentence. Prefer what
+  the OS already has (WinHTTP, `pactl`, `curl`) over crates that bundle a
+  stack. Check `cargo tree` and the release size before and after.
+- No async runtime, no thread pools. A plain `std::thread` for anything slow
+  (network, file dialogs) that posts its result back to the UI thread.
+- Nothing allocates in the audio path (`drift.rs` push and pull).
+- Never block the UI thread on the network or a child process that can hang.
+- Drop what the closed window used; Linux trims the heap after closing.
+
+## UI rules
+
+- Every screen is built by `core::view::layout` from a plain `Screen` value.
+  No platform draws its own widgets.
+- Width is 360 DIP. Cards are rounded 10, buttons are pills, 12 DIP padding,
+  8 DIP gaps. Use the theme's colours, never literals, except `DANGER`.
+- One accent colour per group (`channel_color`), Discord blurple for Discord.
+- Words: plain, short, sentence case. Say what a control does ("Update
+  automatically"), not how ("Enable auto-update daemon"). Errors say what
+  happened and what to do next.
+- Everything works with the mouse wheel and the keyboard: Esc goes back a
+  page, then closes.
+- Light and dark both have to look right. Run the preview example and look at
+  both before you send a UI change.
+
+## Settings file
+
+- `fader.toml` must stay readable and hand-editable. New settings get a
+  default, a comment in the default file, and a check in `Config::parse` with
+  an error message that says how to fix it.
+- `Config::to_toml` must read back to the same `Config` (there's a test).
+- Never write over a file the user changed by hand; keep one backup.
+- Secrets never go in `fader.toml` (exports would carry them). The update
+  token lives in its own file.
+
+## Safety and privacy
+
+- No telemetry, no analytics, no network except the update check, which only
+  talks to GitHub over HTTPS.
+- Updates install only after the size and SHA-256 match `latest.json`, and
+  only replace Fader's own program file.
+- The update token is sent only to `api.github.com`, never to the host a
+  download redirects to.
+- No personal details in code, tests, fixtures, screenshots or commit
+  messages. Test fixtures from a real machine get hostnames, user names and
+  machine ids stripped.
+
+## Tests
+
+- Every behaviour change in core comes with a test. Name tests for what they
+  promise: `new_apps_join_at_the_group_level`, not `test_levels_2`.
+- Platform code that can't be unit tested gets a CLI path (`--apps`,
+  `--devices`, `--check-update`, `do "..."`) so it can be tried from a shell
+  and in CI.
+- CI must stay green on Linux and Windows: fmt, clippy with `-D warnings`,
+  tests, release build, smoke test.
+
+## Style
+
+- `cargo fmt`, clippy clean on both targets.
+- Comments say why, in plain words. Module docs say what the file is for.
+- Names say what things are for users: `start_level`, `ToggleMirror`.
+- Error strings are full sentences a user can act on.
+- Commits: imperative, about the effect, small. `main` is always releasable,
+  because every merge ships to installed copies.
+
+## Before you finish
+
+1. `cargo fmt && cargo clippy --all-targets -- -D warnings && cargo test`
+2. `cargo clippy --target x86_64-pc-windows-gnu --all-targets -- -D warnings`
+3. For UI changes: render the previews and look at light and dark.
+4. Update SETUP.md for anything a user would do differently, and the default
+   `fader.toml` comments for new settings.

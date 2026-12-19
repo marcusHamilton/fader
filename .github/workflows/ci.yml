@@ -6,6 +6,11 @@ on:
   pull_request:
   workflow_dispatch:
 
+# Every build knows its number and where to look for updates.
+env:
+  FADER_BUILD: ${{ github.run_number }}
+  FADER_REPO: ${{ github.repository }}
+
 jobs:
   core-tests:
     name: Core tests (Linux)
@@ -51,7 +56,8 @@ jobs:
           function Run($argList) {
             $p = Start-Process -FilePath $exe -ArgumentList $argList -Wait -PassThru -NoNewWindow `
               -RedirectStandardOutput out.txt -RedirectStandardError err.txt
-            Get-Content out.txt, err.txt
+            # Print the output without it becoming part of the return value.
+            Get-Content out.txt, err.txt | Out-Host
             return $p.ExitCode
           }
           if ((Run '--check fader.toml') -ne 0) { throw "default settings failed the check" }
@@ -59,6 +65,7 @@ jobs:
           # CI machines usually have no sound card; these must still exit cleanly.
           Run '--devices' | Out-Null
           Run '--apps' | Out-Null
+          Run '--check-update' | Out-Null
           (Get-Item $exe).Length / 1KB | ForEach-Object { "fader.exe is {0:N0} KB" -f $_ }
       - name: Build the installer
         shell: pwsh
@@ -75,3 +82,50 @@ jobs:
         with:
           name: fader-windows-x64
           path: dist/
+
+  # Every push to main that passes the checks becomes a release. Fader looks
+  # for the newest one, checks the file against latest.json and installs it.
+  release:
+    name: Release
+    needs: [core-tests, windows]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency: release
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Write latest.json
+        run: |
+          set -euo pipefail
+          mkdir release
+          cp artifacts/fader-windows-x64/fader.exe release/fader.exe
+          cp artifacts/fader-linux-x64/fader release/fader
+          cp artifacts/fader-windows-x64/Fader-*-setup.exe release/
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          entry() {
+            jq -n --arg p "$1" --arg n "$2" --arg h "$(sha256sum "release/$2" | cut -d' ' -f1)" \
+              --argjson s "$(stat -c %s "release/$2")" '{platform: $p, name: $n, size: $s, sha256: $h}'
+          }
+          jq -n --argjson build "$FADER_BUILD" --arg version "$version" \
+            --arg commit "$GITHUB_SHA" --arg notes "$(git log -1 --format=%s)" \
+            --argjson win "$(entry windows-x64 fader.exe)" --argjson linux "$(entry linux-x64 fader)" \
+            '{build: $build, version: $version, commit: $commit, notes: $notes, assets: [$win, $linux]}' \
+            > release/latest.json
+          cat release/latest.json
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="build-$FADER_BUILD"
+          gh release create "$tag" release/* --target "$GITHUB_SHA" --latest \
+            --title "Fader $VERSION (build $FADER_BUILD)" --notes "$(git log -1 --format=%s)"
+          # Keep the newest 10 builds.
+          gh release list --limit 100 --json tagName,createdAt \
+            --jq 'sort_by(.createdAt) | reverse | .[10:][] | .tagName' |
+            xargs -r -n1 gh release delete --cleanup-tag -y

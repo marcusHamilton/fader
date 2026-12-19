@@ -170,6 +170,17 @@ pub struct SettingsView {
     pub version: String,
     /// The result of the last export or import.
     pub message: Option<Notice>,
+    pub updates: UpdatesView,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct UpdatesView {
+    pub auto: bool,
+    /// Where the last check stands, in words.
+    pub status: String,
+    /// The button's label ("Check now", "Update now"), if there's one.
+    pub action: Option<String>,
+    pub error: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -250,6 +261,8 @@ pub enum Hit {
     Export,
     Import,
     Pick(usize),
+    UpdateAction,
+    AutoUpdateSwitch,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -683,7 +696,7 @@ fn layout_settings(l: &mut Layout, v: &SettingsView, t: &Theme, ui: &Interaction
     let rows = [
         (
             v.startup_title.as_str(),
-            "Open Fader in the background when you sign in",
+            "Runs in the background from sign-in",
             v.start_with_windows,
             Hit::StartupSwitch,
         ),
@@ -842,7 +855,97 @@ fn layout_settings(l: &mut Layout, v: &SettingsView, t: &Theme, ui: &Interaction
         });
         y += 24.0;
     }
+    y += GAP - 6.0;
 
+    // Updates: where the last check stands, a button, and the automatic switch.
+    let u = &v.updates;
+    let card = Rect::new(PAD, y, w, row_h * 2.0);
+    l.prims.push(Prim::Rect {
+        r: card,
+        radius: 10.0,
+        fill: t.card,
+        stroke: Some(t.border),
+    });
+    let button_w = if u.action.is_some() { 104.0 } else { 0.0 };
+    l.prims.push(Prim::Text {
+        r: Rect::new(card.x + 16.0, card.y + 12.0, card.w - 40.0 - button_w, 20.0),
+        text: "Updates".into(),
+        size: 13.5,
+        bold: true,
+        color: t.text,
+        align: Align::Left,
+    });
+    l.prims.push(Prim::Text {
+        r: Rect::new(card.x + 16.0, card.y + 32.0, card.w - 40.0 - button_w, 18.0),
+        text: u.status.clone(),
+        size: 12.0,
+        bold: false,
+        color: if u.error { DANGER } else { t.text2 },
+        align: Align::Left,
+    });
+    if let Some(label) = &u.action {
+        let r = Rect::new(
+            card.right() - 14.0 - button_w,
+            card.y + row_h / 2.0 - 16.0,
+            button_w,
+            32.0,
+        );
+        let hov = ui.hover == Some(Hit::UpdateAction);
+        let accent = channel_color("", 0);
+        l.prims.push(Prim::Rect {
+            r,
+            radius: 16.0,
+            fill: if hov {
+                accent
+            } else {
+                accent.with_alpha(if t.dark { 60 } else { 36 })
+            },
+            stroke: None,
+        });
+        l.prims.push(Prim::Text {
+            r,
+            text: label.clone(),
+            size: 12.5,
+            bold: true,
+            color: if hov { Color::hex(0xFFFFFF) } else { accent },
+            align: Align::Center,
+        });
+        l.hits.push((r, Hit::UpdateAction));
+    }
+    let row = Rect::new(card.x, card.y + row_h, card.w, row_h);
+    l.prims.push(Prim::Rect {
+        r: Rect::new(row.x + 14.0, row.y, row.w - 28.0, 1.0),
+        radius: 0.0,
+        fill: t.border,
+        stroke: None,
+    });
+    l.prims.push(Prim::Text {
+        r: Rect::new(row.x + 16.0, row.y + 12.0, row.w - 90.0, 20.0),
+        text: "Update automatically".into(),
+        size: 13.5,
+        bold: true,
+        color: t.text,
+        align: Align::Left,
+    });
+    l.prims.push(Prim::Text {
+        r: Rect::new(row.x + 16.0, row.y + 32.0, row.w - 90.0, 18.0),
+        text: "Install new versions as soon as they're out".into(),
+        size: 12.0,
+        bold: false,
+        color: t.text2,
+        align: Align::Left,
+    });
+    toggle(
+        l,
+        t,
+        ui,
+        Rect::new(row.right() - 58.0, row.center_y() - 11.0, 42.0, 22.0),
+        u.auto,
+        channel_color("", 0),
+        Hit::AutoUpdateSwitch,
+    );
+    l.hits.push((row, Hit::AutoUpdateSwitch));
+    y = card.bottom() + 6.0;
     l.prims.push(Prim::Text {
         r: Rect::new(PAD + 4.0, y, w - 8.0, 26.0),
         text: v.version.clone(),
@@ -1844,6 +1947,12 @@ mod tests {
                 text: "Imported".into(),
                 error: false,
             }),
+            updates: UpdatesView {
+                auto: true,
+                status: "You have the newest version".into(),
+                action: Some("Check now".into()),
+                error: false,
+            },
         };
         let l = lay(&Screen::Settings(v));
         assert!(l
@@ -1857,6 +1966,8 @@ mod tests {
             Hit::StartupSwitch,
             Hit::PopupSwitch,
             Hit::OpenFile,
+            Hit::UpdateAction,
+            Hit::AutoUpdateSwitch,
         ] {
             assert!(find(&l, h).is_some(), "{h:?}");
         }

@@ -21,6 +21,16 @@ pub struct Config {
     pub routes: Vec<Route>,
     pub outputs: Vec<String>,
     pub bindings: Vec<Binding>,
+    pub updates: UpdateConfig,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct UpdateConfig {
+    /// Install new versions by itself.
+    pub auto: bool,
+    /// `owner/name` on GitHub to update from; empty means the repository
+    /// this build came from.
+    pub repo: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -108,6 +118,25 @@ struct Raw {
     outputs: RawOutputs,
     #[serde(default)]
     hotkeys: BTreeMap<String, String>,
+    #[serde(default)]
+    updates: RawUpdates,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawUpdates {
+    #[serde(default = "yes")]
+    auto: bool,
+    #[serde(default)]
+    repo: String,
+}
+impl Default for RawUpdates {
+    fn default() -> Self {
+        RawUpdates {
+            auto: true,
+            repo: String::new(),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -319,6 +348,20 @@ impl Config {
             }
         }
 
+        let repo = raw.updates.repo.trim().to_string();
+        let repo_ok = repo.is_empty()
+            || (repo.split('/').count() == 2
+                && repo.split('/').all(|p| {
+                    !p.is_empty()
+                        && p.chars()
+                            .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+                }));
+        if !repo_ok {
+            errors.push(format!(
+                "updates.repo is \"{repo}\", but it has to look like owner/name"
+            ));
+        }
+
         if !errors.is_empty() {
             return Err(ConfigError(errors));
         }
@@ -342,6 +385,10 @@ impl Config {
                 .filter(|s| !s.is_empty())
                 .collect(),
             bindings,
+            updates: UpdateConfig {
+                auto: raw.updates.auto,
+                repo,
+            },
         })
     }
 

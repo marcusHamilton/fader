@@ -8,7 +8,7 @@ use crate::core::edit::{rule_label, KeyKind};
 use crate::core::mixer::{step_level, ChannelLevels, Matcher, SessionInfo};
 use crate::core::view::{
     pretty_app, summarize_apps, ChannelView, GroupEditView, GroupSummary, MirrorView, MixerView,
-    Notice, SettingsView, Slot,
+    Notice, SettingsView, Slot, UpdatesView,
 };
 
 /// One app playing now, with its level.
@@ -157,13 +157,24 @@ pub fn group_view(config: &Config, c: usize, ctl: &Controller) -> Option<GroupEd
     })
 }
 
-pub fn settings_view(config: &Config, startup_title: &str, notice: Option<Notice>) -> SettingsView {
+pub fn settings_view(
+    config: &Config,
+    startup_title: &str,
+    notice: Option<Notice>,
+    update: &crate::core::update::Status,
+) -> SettingsView {
     SettingsView {
         start_with_windows: config.start_with_windows,
         startup_title: startup_title.into(),
         popup: config.osd,
-        version: format!("Fader {}", env!("CARGO_PKG_VERSION")),
+        version: crate::core::update::version_text(),
         message: notice,
+        updates: UpdatesView {
+            auto: config.updates.auto,
+            status: update.text(),
+            action: update.action().map(str::to_string),
+            error: matches!(update, crate::core::update::Status::Failed(_)),
+        },
     }
 }
 

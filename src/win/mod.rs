@@ -4,4 +4,5 @@ pub mod audio;
 pub mod flyout;
 pub mod mirror;
 pub mod ui;
+pub mod update;
 pub mod util;

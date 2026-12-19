@@ -21,6 +21,8 @@ pub enum UiCmd {
     Export,
     Import,
     AddAppMenu(usize),
+    /// Check for an update, or install the one found.
+    UpdateAction,
     /// Something was chosen on a list page.
     Picked(Pick, usize),
     Edit(Edit),
@@ -283,6 +285,12 @@ impl Controller {
                     cmds.push(UiCmd::Edit(Edit::SetStartWithWindows(
                         !v.start_with_windows,
                     )));
+                }
+            }
+            Some(Hit::UpdateAction) => cmds.push(UiCmd::UpdateAction),
+            Some(Hit::AutoUpdateSwitch) => {
+                if let Some(Screen::Settings(v)) = &self.screen {
+                    cmds.push(UiCmd::Edit(Edit::SetAutoUpdate(!v.updates.auto)));
                 }
             }
             Some(Hit::PopupSwitch) => {

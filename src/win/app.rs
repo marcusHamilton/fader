@@ -7,9 +7,10 @@ use crate::core::devices::{next_in_cycle, pick_device, DeviceInfo};
 use crate::core::edit::{rule_label, Edit, KeyKind};
 use crate::core::hotkey::Hotkey;
 use crate::core::mixer::{step_level, ChannelLevels, Matcher};
+use crate::core::update;
 use crate::core::view::{
     pretty_app, summarize_apps, ChannelView, GroupEditView, GroupSummary, MirrorView, MixerView,
-    Screen, SettingsView, Slot,
+    Screen, Slot,
 };
 use crate::win::audio::{
     self, foreground_exe, get_level, set_level, set_mute, LiveSession, NameCache, PerAppRouting,
@@ -17,13 +18,14 @@ use crate::win::audio::{
 use crate::win::flyout::{Flyout, Page, UiCmd};
 use crate::win::mirror::{self, Mirror};
 use crate::win::ui::{self, MenuItem, Osd, OsdRow, Tray, WM_TRAY};
+use crate::win::update as win_update;
 use crate::win::util::{config_path, data_dir, log, pcwstr, wide};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use windows::core::w;
 use windows::Win32::Foundation::{
-    GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, WPARAM,
+    CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, WPARAM,
 };
 use windows::Win32::Media::Audio::IMMDeviceEnumerator;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
@@ -49,6 +51,16 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 /// Sent by a second copy of Fader (the Start menu shortcut) to open the window.
 const WM_OPEN_WINDOW: u32 = 0x8000 + 7;
+
+/// An update check or install finished on its thread; the result waits in UPDATE_DONE.
+const WM_UPDATE_DONE: u32 = 0x8000 + 8;
+
+enum UpdateDone {
+    Checked(Result<Option<update::Manifest>, String>),
+    Installed(Result<PathBuf, String>),
+}
+
+static UPDATE_DONE: std::sync::Mutex<Vec<UpdateDone>> = std::sync::Mutex::new(Vec::new());
 
 const POLL_TIMER: usize = 1;
 const FLYOUT_TIMER: usize = 2;
@@ -97,6 +109,8 @@ struct App {
     taskbar_created: u32,
     flyout: Option<Flyout>,
     drag_sessions: Option<(usize, Vec<LiveSession>)>,
+    update: update::Status,
+    next_update_check: std::time::Instant,
 }
 
 thread_local! {
@@ -114,11 +128,28 @@ fn with_app(f: impl FnOnce(&mut App)) {
 }
 
 pub fn run(args: Vec<String>) -> i32 {
-    if !args.is_empty() {
+    let updated = args.len() == 1 && args[0] == "--updated";
+    if !args.is_empty() && !updated {
         return cli(&args);
     }
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        if updated {
+            // Started by an update: wait for the old copy to exit first.
+            for _ in 0..50 {
+                match CreateMutexW(None, false, w!("Local\\FaderAudioMixer")) {
+                    Ok(h) => {
+                        let busy = GetLastError() == ERROR_ALREADY_EXISTS;
+                        let _ = CloseHandle(h);
+                        if !busy {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
+                }
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+        }
         let _mutex = CreateMutexW(None, true, w!("Local\\FaderAudioMixer"));
         if GetLastError() == ERROR_ALREADY_EXISTS {
             // Already running: open its window, as the Start menu shortcut expects.
@@ -128,6 +159,13 @@ pub fn run(args: Vec<String>) -> i32 {
             return 0;
         }
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+    }
+    // Tidy up after an update: the old exe it set aside, and the version
+    // shown in Settings > Apps.
+    win_update::clean_up_old();
+    if updated {
+        win_update::note_version(env!("CARGO_PKG_VERSION"));
+        log(format!("Updated to {}", update::version_text()));
     }
 
     let path = config_path();
@@ -211,6 +249,8 @@ pub fn run(args: Vec<String>) -> i32 {
         tip: String::new(),
         flyout: None,
         drag_sessions: None,
+        update: update::Status::Idle,
+        next_update_check: std::time::Instant::now() + update::FIRST_CHECK,
         taskbar_created: unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
     };
     log(format!(
@@ -296,6 +336,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 with_app(|a| a.on_tray_menu());
             } else if event == WM_LBUTTONDBLCLK {
                 with_app(|a| a.open_flyout());
+            }
+            LRESULT(0)
+        }
+        WM_UPDATE_DONE => {
+            let done: Vec<UpdateDone> = UPDATE_DONE
+                .lock()
+                .map(|mut v| std::mem::take(&mut *v))
+                .unwrap_or_default();
+            for d in done {
+                with_app(|a| a.on_update(d));
             }
             LRESULT(0)
         }
@@ -759,7 +809,105 @@ impl App {
 
     /// Runs every couple of seconds: starting levels for newly opened apps,
     /// device routes, and keeping the tray tip current.
+    fn update_source(&self) -> Option<update::Source> {
+        update::source(&self.config.updates.repo, win_update::token())
+    }
+
+    fn update_thread(&self, job: impl FnOnce() -> UpdateDone + Send + 'static) {
+        let hwnd = self.hwnd.0 as isize;
+        std::thread::spawn(move || {
+            let done = job();
+            if let Ok(mut v) = UPDATE_DONE.lock() {
+                v.push(done);
+            }
+            unsafe {
+                let _ = PostMessageW(
+                    Some(HWND(hwnd as *mut _)),
+                    WM_UPDATE_DONE,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
+        });
+    }
+
+    fn check_for_update(&mut self) {
+        if matches!(
+            self.update,
+            update::Status::Checking | update::Status::Installing
+        ) {
+            return;
+        }
+        let Some(src) = self.update_source() else {
+            self.update = update::Status::Off;
+            return;
+        };
+        self.update = update::Status::Checking;
+        self.update_thread(move || {
+            UpdateDone::Checked(update::check(
+                &win_update::fetch,
+                &src,
+                update::current_build(),
+            ))
+        });
+    }
+
+    fn install_update(&mut self, m: update::Manifest) {
+        let Some(src) = self.update_source() else {
+            return;
+        };
+        log(format!("Installing update {}", m.label()));
+        self.update = update::Status::Installing;
+        self.update_thread(move || {
+            UpdateDone::Installed(
+                update::download(&win_update::fetch, &src, &m)
+                    .and_then(|bytes| win_update::install(&bytes)),
+            )
+        });
+    }
+
+    fn on_update(&mut self, d: UpdateDone) {
+        match d {
+            UpdateDone::Checked(Ok(None)) => self.update = update::Status::UpToDate,
+            UpdateDone::Checked(Ok(Some(m))) => {
+                log(format!("Update available: {}", m.label()));
+                if self.config.updates.auto {
+                    self.install_update(m);
+                } else {
+                    self.update = update::Status::Available(m);
+                }
+            }
+            UpdateDone::Checked(Err(e)) | UpdateDone::Installed(Err(e)) => {
+                log(format!("Update: {e}"));
+                self.update = update::Status::Failed(e);
+            }
+            UpdateDone::Installed(Ok(exe)) => {
+                log("Update installed; restarting");
+                let started = std::process::Command::new(&exe).arg("--updated").spawn();
+                match started {
+                    Ok(_) => unsafe { PostQuitMessage(0) },
+                    Err(e) => {
+                        self.update = update::Status::Failed(format!(
+                            "The update is installed; restart Fader to use it ({e})."
+                        ))
+                    }
+                }
+            }
+        }
+        if self
+            .flyout
+            .as_ref()
+            .is_some_and(|f| f.ctl.page == Page::Settings)
+        {
+            self.refresh_flyout();
+        }
+    }
+
     fn poll(&mut self) {
+        if std::time::Instant::now() >= self.next_update_check {
+            self.next_update_check = std::time::Instant::now() + update::CHECK_EVERY;
+            self.check_for_update();
+        }
         let list = audio::sessions(&self.en, &mut self.names);
         let m = Matcher::new(&self.config.channels);
         let mut present = HashSet::new();
@@ -1238,13 +1386,12 @@ impl App {
                     })
                     .collect(),
             ),
-            Page::Settings => Screen::Settings(SettingsView {
-                start_with_windows: self.config.start_with_windows,
-                startup_title: "Start with Windows".into(),
-                popup: self.config.osd,
-                version: format!("Fader {}", env!("CARGO_PKG_VERSION")),
-                message: self.settings_notice.clone(),
-            }),
+            Page::Settings => Screen::Settings(crate::core::screens::settings_view(
+                &self.config,
+                "Start with Windows",
+                self.settings_notice.clone(),
+                &self.update,
+            )),
             Page::Group(c) => {
                 let Some(ch) = self.config.channels.get(c) else {
                     if let Some(f) = &mut self.flyout {
@@ -1398,6 +1545,16 @@ impl App {
             }
             UiCmd::Edit(e) => self.edit(e),
             UiCmd::Picked(_, _) => true,
+            UiCmd::UpdateAction => {
+                match std::mem::take(&mut self.update) {
+                    update::Status::Available(m) => self.install_update(m),
+                    other => {
+                        self.update = other;
+                        self.check_for_update();
+                    }
+                }
+                true
+            }
             UiCmd::Export => {
                 let owner = self.flyout.as_ref().map(|f| f.hwnd).unwrap_or(self.hwnd);
                 if let Some(path) = ui::file_dialog(
@@ -1679,6 +1836,41 @@ fn cli(args: &[String]) -> i32 {
     }
     println!();
     match args[0].as_str() {
+        "--check-update" => {
+            let repo = std::fs::read_to_string(config_path())
+                .ok()
+                .and_then(|t| Config::parse(&t).ok())
+                .map(|c| c.updates.repo)
+                .unwrap_or_default();
+            println!("{}", update::version_text());
+            let Some(src) = update::source(&repo, win_update::token()) else {
+                println!("{}", update::Status::Off.text());
+                return 0;
+            };
+            println!(
+                "Looking in {}{}",
+                src.repo,
+                if src.token.is_some() {
+                    " with a token"
+                } else {
+                    ""
+                }
+            );
+            match update::check(&win_update::fetch, &src, update::current_build()) {
+                Ok(None) => {
+                    println!("{}", update::Status::UpToDate.text());
+                    0
+                }
+                Ok(Some(m)) => {
+                    println!("{} is available: {}", m.label(), m.notes);
+                    0
+                }
+                Err(e) => {
+                    println!("{e}");
+                    1
+                }
+            }
+        }
         "--devices" => {
             let Ok(en) = audio::enumerator() else {
                 println!("Windows audio isn't available.");
@@ -1877,6 +2069,7 @@ fn cli(args: &[String]) -> i32 {
             println!("  fader --apps          list apps playing sound and their channels");
             println!("  fader --check [file]  check the settings file");
             println!("  fader --quit          close the running Fader");
+            println!("  fader --check-update  look for a newer version");
             println!("  fader --check-mirror  try opening the dual output devices");
             println!("  fader --export <file> save your settings to a file");
             println!(
