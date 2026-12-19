@@ -38,7 +38,9 @@ pub fn sync_plan(rate: u32, capture_period: u32, render_period: u32) -> SyncPlan
     SyncPlan {
         ring_target,
         render_queue: render_period * 2,
-        max_target: ms(60),
+        // Long device periods (Bluetooth) can need more than 60 ms; the
+        // limit must never sit below the starting target.
+        max_target: ms(60).max(ring_target * 2),
     }
 }
 
@@ -492,6 +494,14 @@ mod tests {
         a.pull(&mut oa, 1.0);
         b.pull(&mut ob, 1.0);
         assert_eq!(oa, ob);
+    }
+
+    #[test]
+    fn a_gap_never_shrinks_the_buffer_with_long_periods() {
+        // 40 ms periods, as some Bluetooth devices use.
+        let p = sync_plan(48_000, 1920, 1920);
+        assert!(p.max_target >= p.ring_target);
+        assert!(p.after_gap(p.ring_target, 48_000) > p.ring_target);
     }
 
     #[test]

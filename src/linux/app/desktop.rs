@@ -50,8 +50,10 @@ pub(super) fn osd(label: &str, value: &str, level: Option<f32>) {
     ];
     if let Some(l) = level {
         args.push("-h".into());
-        args.push(format!("int:value:{}", (l * 100.0).round()));
+        args.push(format!("int:value:{}", percent(l)));
     }
+    // After "--", a group named like an option is still just text.
+    args.push("--".into());
     args.push(label.into());
     args.push(value.into());
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -61,7 +63,7 @@ pub(super) fn osd(label: &str, value: &str, level: Option<f32>) {
 pub(super) fn notify(title: &str, body: &str) {
     spawn_quiet(
         "notify-send",
-        &["-a", "Fader", "-i", "audio-volume-high", title, body],
+        &["-a", "Fader", "-i", "audio-volume-high", "--", title, body],
     );
 }
 

@@ -96,8 +96,13 @@ pub fn install(bytes: &[u8]) -> Result<PathBuf, String> {
     let dir = exe.parent().ok_or("Can't tell where Fader is installed.")?;
     let new = dir.join(".fader.new");
     let write = || -> std::io::Result<()> {
-        std::fs::write(&new, bytes)?;
-        std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o755))?;
+        let mut file = std::fs::File::create(&new)?;
+        file.write_all(bytes)?;
+        file.set_permissions(std::fs::Permissions::from_mode(0o755))?;
+        // On disk before it takes the old one's place, so a power cut can't
+        // leave an empty program behind.
+        file.sync_all()?;
+        drop(file);
         std::fs::rename(&new, &exe)
     };
     write().map_err(|e| {

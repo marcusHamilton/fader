@@ -331,9 +331,8 @@ impl App {
             self.drag = Some((g, hits.iter().map(|&i| list[i].index).collect()));
         }
         if let Some((_, streams)) = &self.drag {
-            for &stream in streams {
-                let _ = pulse::set_stream_level(stream, level);
-            }
+            let changes: Vec<_> = streams.iter().map(|&s| (s, Some(level), None)).collect();
+            pulse::set_streams(&changes);
         }
         let muted = self.levels.get(g).is_some_and(|l| l.1);
         if let Some(group) = self.settings.config.groups.get(g).cloned() {

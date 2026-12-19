@@ -67,6 +67,11 @@ impl UiCmd {
     }
 }
 
+/// A slider position rounded to the nearest whole percent.
+fn whole_percent(level: f32) -> f32 {
+    f32::from(percent(level)) / 100.0
+}
+
 /// A slider position (0.0–1.0) as a whole percentage.
 pub fn percent(level: f32) -> u8 {
     (level.clamp(0.0, 1.0) * 100.0).round() as u8
@@ -326,8 +331,10 @@ impl Controller {
     pub fn mouse_move(&mut self, x: f32, y: f32, m: &dyn Measure) -> Out {
         let mut out = Out::default();
         self.pointer = Some((x, y));
-        if let Some((slot, _)) = self.drag {
-            if let Some(v) = self.layout.as_ref().and_then(|l| l.slider_value(slot, x)) {
+        if let Some((slot, was)) = self.drag {
+            let level = self.layout.as_ref().and_then(|l| l.slider_value(slot, x));
+            // Levels are whole percents, so most pixels change nothing.
+            if let Some(v) = level.map(whole_percent).filter(|v| *v != was) {
                 self.drag = Some((slot, v));
                 out.cmds.push(UiCmd::SetLevel(slot, v));
             }
@@ -377,6 +384,7 @@ impl Controller {
         let Some(v) = self.layout.as_ref().and_then(|l| l.slider_value(slot, x)) else {
             return;
         };
+        let v = whole_percent(v);
         self.drag = Some((slot, v));
         self.ui.dragging = Some(slot);
         out.capture = Some(true);
@@ -516,13 +524,29 @@ impl Controller {
         while self.wheel.abs() >= 120 {
             let up = self.wheel > 0;
             self.wheel -= if up { 120 } else { -120 };
-            if let Some(Hit::Card(s) | Hit::Slider(s) | Hit::Mute(s)) = self.hit(x, y) {
-                if s != Slot::Start {
+            match self.hit(x, y) {
+                Some(Hit::Slider(Slot::Start)) => self.wheel_start_level(up, &mut out.cmds),
+                Some(Hit::Card(s) | Hit::Slider(s) | Hit::Mute(s)) => {
                     out.cmds.push(UiCmd::Wheel(s, up));
                 }
+                _ => {}
             }
         }
         out
+    }
+
+    /// The wheel over the start level slider moves it 5% a notch.
+    fn wheel_start_level(&mut self, up: bool, cmds: &mut Vec<UiCmd>) {
+        const NOTCH: i16 = 5;
+        let (Page::Group(g), Some(Screen::Group(view))) = (self.page, &self.screen) else {
+            return;
+        };
+        let Some(now) = view.start else {
+            return;
+        };
+        let moved = i16::from(percent(now)) + if up { NOTCH } else { -NOTCH };
+        let level = u8::try_from(moved.clamp(0, 100)).unwrap_or(100);
+        cmds.push(UiCmd::Edit(Edit::SetStartLevel(g, Some(level))));
     }
 
     /// A key press. `vk` uses Windows virtual-key codes on every platform.
@@ -974,5 +998,32 @@ mod tests {
             c.set_screen(mixer_screen(), &Approx),
             "a new theme draws again"
         );
+    }
+
+    #[test]
+    fn dragging_sends_a_level_only_when_the_percent_changes() {
+        let mut c = ctl(mixer_screen(), Page::Mixer);
+        let (x, y) = center_of(&c, Hit::Slider(Slot::Group(0)));
+        c.mouse_down(x, y);
+        let sent: usize = (0..40)
+            .map(|i| c.mouse_move(x + i as f32 * 0.1, y, &Approx).cmds.len())
+            .sum();
+        assert!(sent <= 2, "4 pixels moved, {sent} levels sent");
+    }
+
+    #[test]
+    fn the_wheel_moves_the_start_level() {
+        let mut screen = group_screen();
+        if let Screen::Group(g) = &mut screen {
+            g.start = Some(0.5);
+        }
+        let mut c = ctl(screen, Page::Group(1));
+        let (x, y) = center_of(&c, Hit::Slider(Slot::Start));
+        let out = c.wheel(x, y, 120);
+        assert_eq!(out.cmds.len(), 1);
+        assert!(matches!(
+            out.cmds[0],
+            UiCmd::Edit(Edit::SetStartLevel(1, Some(_)))
+        ));
     }
 }

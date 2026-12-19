@@ -2,11 +2,13 @@
 //! window, and import and export. Both platforms use this, so the rules that
 //! protect a user's file are written once:
 //!
-//! - a file that was edited by hand since it was loaded is never written over;
-//! - a file that didn't load is never replaced by an empty setup;
+//! - an edit in the window never writes over a file that was edited by hand
+//!   since it was loaded, or over a file that didn't load;
+//! - an import replaces the file on purpose (that's how a broken file gets
+//!   fixed), but can't change where updates come from, or startup;
 //! - every save keeps the version before as `fader.backup.toml`;
 //! - what's saved must read back the same;
-//! - an imported file can't change where updates come from, or startup.
+//! - a file is written whole or not at all, so a crash can't leave half.
 
 use crate::core::config::{Config, DEFAULT_CONFIG};
 use crate::core::edit::{action_text, describe, import_settings, Edit};
@@ -35,7 +37,7 @@ impl SettingsFile {
     /// A file with mistakes still opens, with an empty setup and the error.
     pub fn open(path: PathBuf) -> (SettingsFile, Option<String>) {
         if !path.exists() {
-            let _ = std::fs::write(&path, DEFAULT_CONFIG);
+            let _ = write_whole(&path, DEFAULT_CONFIG);
         }
         let mut s = SettingsFile {
             path,
@@ -67,7 +69,7 @@ impl SettingsFile {
     /// Writes `config` (with `text` as its file) and makes it the one in use.
     fn write(&mut self, config: Config, text: String) -> Result<(), String> {
         self.backup();
-        std::fs::write(&self.path, &text).map_err(|e| format!("Couldn't save settings: {e}"))?;
+        write_whole(&self.path, &text).map_err(|e| format!("Couldn't save settings: {e}"))?;
         self.config = config;
         self.loaded_text = Some(text);
         Ok(())
@@ -121,8 +123,8 @@ impl SettingsFile {
     }
 
     pub fn import_file(&mut self, file: &Path) -> Result<String, String> {
-        let text =
-            std::fs::read_to_string(file).map_err(|_| "Couldn't read that file.".to_string())?;
+        let text = std::fs::read_to_string(file)
+            .map_err(|e| format!("Couldn't read {}: {e}", file.display()))?;
         self.import(&text)
     }
 
@@ -132,8 +134,25 @@ impl SettingsFile {
             .loaded_text
             .clone()
             .unwrap_or_else(|| self.config.to_toml());
-        std::fs::write(file, text).map_err(|e| format!("Couldn't save there: {e}"))
+        write_whole(file, &text).map_err(|e| format!("Couldn't save there: {e}"))
     }
+}
+
+/// Writes `bytes` to `path` so that the file is either the old one or the new
+/// one, never half of each: it goes to a file beside it first, reaches the
+/// disk, then takes the old one's place.
+pub fn write_whole(path: &Path, bytes: impl AsRef<[u8]>) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".saving");
+    let temp = path.with_file_name(name);
+    let mut file = std::fs::File::create(&temp)?;
+    file.write_all(bytes.as_ref())?;
+    file.sync_all()?;
+    drop(file);
+    std::fs::rename(&temp, path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&temp);
+    })
 }
 
 #[cfg(test)]

@@ -116,6 +116,9 @@ impl X11 {
             if ok {
                 self.grabbed.push((code, mods));
             } else {
+                // Let go of the lock-key forms that did work, or they'd
+                // swallow the key everywhere until Fader quits.
+                self.ungrab(code, mods);
                 taken.push(*h);
             }
         }
@@ -124,12 +127,18 @@ impl X11 {
     }
 
     pub fn ungrab_all(&mut self) {
-        for (code, mods) in self.grabbed.drain(..) {
-            for lock in LOCKS {
-                let _ = self.conn.ungrab_key(code, self.root, (mods | lock).into());
-            }
+        for (code, mods) in std::mem::take(&mut self.grabbed) {
+            self.ungrab(code, mods);
         }
         let _ = self.conn.flush();
+    }
+
+    /// Releases one key in all its lock-key forms. Releasing a form that
+    /// was never grabbed is harmless.
+    fn ungrab(&self, code: u8, mods: u16) {
+        for lock in LOCKS {
+            let _ = self.conn.ungrab_key(code, self.root, (mods | lock).into());
+        }
     }
 
     /// Which grabbed hotkey (index into `keys`) a key press is.

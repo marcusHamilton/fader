@@ -417,16 +417,21 @@ fn parse_app_rule(app: &str) -> Result<AppRule, String> {
 }
 
 /// An app can only belong to one group, or two hotkeys would fight over it.
+/// An app, or a catch-all like `@other`, can belong to one group only;
+/// otherwise both groups' hotkeys would move it.
 fn check_one_group_per_app(groups: &[Group], errors: &mut Errors) {
-    let mut seen: BTreeMap<&str, &str> = BTreeMap::new();
+    let mut seen: BTreeMap<String, &str> = BTreeMap::new();
     for group in groups {
         for app in &group.apps {
-            let AppRule::Exe(exe) = app else {
-                continue;
+            let name = match app {
+                AppRule::Exe(exe) => format!("{exe}.exe"),
+                AppRule::Focused => "@focused".into(),
+                AppRule::Other => "@other".into(),
+                AppRule::System => "@system".into(),
             };
-            match seen.insert(exe, &group.name) {
+            match seen.insert(name.clone(), &group.name) {
                 Some(earlier) if earlier != group.name => errors.add(format!(
-                    "{exe}.exe is in both \"{earlier}\" and \"{}\"",
+                    "{name} is in both \"{earlier}\" and \"{}\"",
                     group.name
                 )),
                 _ => {}
@@ -507,6 +512,8 @@ fn parse_repo(raw: &str, errors: &mut Errors) -> String {
     let repo = raw.trim().to_string();
     let part_ok = |p: &str| {
         !p.is_empty()
+            && p != "."
+            && p != ".."
             && p.chars()
                 .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
     };
@@ -759,5 +766,23 @@ mod tests {
             Config::parse("[hotkeys]\n\"Ctrl+Alt+R\" = \"reload\"\n\"alt+ctrl+r\" = \"reload\"")
                 .unwrap_err();
         assert!(e.to_string().contains("set twice"), "{e}");
+    }
+
+    #[test]
+    fn a_catch_all_belongs_to_one_group() {
+        let e = Config::parse(
+            "[[group]]\nname = \"A\"\napps = [\"@other\"]\n[[group]]\nname = \"B\"\napps = [\"@other\"]\n",
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(e.contains("@other is in both"), "{e}");
+    }
+
+    #[test]
+    fn the_update_repository_cant_be_a_dot_path() {
+        for repo in ["../fader", "owner/..", "./x"] {
+            let text = format!("[updates]\nrepo = \"{repo}\"\n");
+            assert!(Config::parse(&text).is_err(), "{repo}");
+        }
     }
 }

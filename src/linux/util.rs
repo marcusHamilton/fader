@@ -1,7 +1,7 @@
 //! Where Fader keeps things on Linux, and the log.
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -38,9 +38,13 @@ pub fn config_path() -> PathBuf {
     config_dir().join("fader.toml")
 }
 
+/// `~/.local/state/fader`, for the log and the command socket. Only you can
+/// open it, since the log names your apps and devices.
 pub fn state_dir() -> PathBuf {
     let d = xdg("XDG_STATE_HOME", ".local/state").join("fader");
-    let _ = fs::create_dir_all(&d);
+    let _ = fs::DirBuilder::new().recursive(true).mode(0o700).create(&d);
+    // Folders made by older versions were open to read; close them.
+    let _ = fs::set_permissions(&d, fs::Permissions::from_mode(0o700));
     d
 }
 
@@ -59,7 +63,12 @@ pub fn log(msg: impl AsRef<str>) {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path) {
+    if let Ok(mut f) = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(path)
+    {
         let _ = writeln!(f, "[{secs}] {}", msg.as_ref());
     }
     if cfg!(debug_assertions) {
@@ -109,19 +118,15 @@ pub fn set_startup(on: bool) {
     }
 }
 
-/// The command socket: `$XDG_RUNTIME_DIR/fader.sock`, or without that, in a
-/// folder of our own under /tmp that only we can open.
+/// The command socket: `$XDG_RUNTIME_DIR/fader.sock`, or without that, in
+/// Fader's own state folder. Both are folders only you can open, unlike
+/// `/tmp`, where someone else could make the folder first.
 pub fn socket_path() -> PathBuf {
-    if let Some(d) = std::env::var_os("XDG_RUNTIME_DIR")
+    std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
-        .filter(|p| p.is_dir())
-    {
-        return d.join("fader.sock");
-    }
-    let user = std::env::var("USER").unwrap_or_else(|_| "user".into());
-    let dir = std::env::temp_dir().join(format!("fader-{user}"));
-    let _ = fs::DirBuilder::new().mode(0o700).create(&dir);
-    dir.join("fader.sock")
+        .filter(|p| p.is_absolute() && p.is_dir())
+        .unwrap_or_else(state_dir)
+        .join("fader.sock")
 }
 
 #[cfg(test)]

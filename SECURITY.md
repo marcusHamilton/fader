@@ -12,7 +12,8 @@ commands, so here is exactly what it trusts and why.
 - **No telemetry.** The only network traffic is the update check.
 - **Local commands.** On Linux, `fader do …` talks to the running Fader over a
   Unix socket that only your user can open (mode 0600, in your runtime
-  directory or a private `/tmp/fader-$USER` folder). On Windows, commands go
+  directory or, without one, in `~/.local/state/fader`, mode 0700). The log
+  sits in that folder too, readable only by you. On Windows, commands go
   through window messages to Fader's own hidden window, so only programs in
   your session can send them.
 

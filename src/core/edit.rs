@@ -125,7 +125,7 @@ fn q(s: &str) -> String {
             '\\' => out.push_str("\\\\"),
             '\n' => out.push_str("\\n"),
             '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04X}", c as u32)),
+            c if c.is_control() => out.push_str(&format!("\\u{:04X}", c as u32)),
             c => out.push(c),
         }
     }
@@ -178,6 +178,7 @@ impl Config {
         let mut offer: Vec<String> = Vec::new();
         for session in playing {
             let fresh = !session.system
+                && !session.exe.is_empty()
                 && !offer.contains(&session.exe)
                 && !here.contains(&AppRule::Exe(session.exe.clone()));
             if fresh {
@@ -660,5 +661,12 @@ mod tests {
             Some("Chat")
         );
         assert!(c.group_holding(&discord, 1).is_none());
+    }
+
+    #[test]
+    fn names_with_control_characters_still_save() {
+        let c = Config::parse("[[group]]\nname = \"a\\u007Fb\"\napps = []\n").unwrap();
+        let back = Config::parse(&c.to_toml()).unwrap();
+        assert_eq!(back.groups[0].name, "a\u{7f}b");
     }
 }

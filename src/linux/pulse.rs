@@ -6,6 +6,7 @@
 use crate::core::devices::DeviceInfo;
 use crate::core::mixer::{normalize_exe, SessionInfo};
 use serde_json::Value;
+use std::io::Read;
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -55,6 +56,12 @@ fn prop<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
         .and_then(Value::as_str)
 }
 
+/// An app with no program name goes by its display name, made to read
+/// back the same after saving: settings treat a slash as a folder.
+fn app_name_as_exe(name: &str) -> String {
+    normalize_exe(&name.replace(['/', '\\'], " "))
+}
+
 /// Parses `pactl -f json list sink-inputs`.
 pub fn parse_streams(json: &str) -> Vec<Stream> {
     let Ok(Value::Array(items)) = serde_json::from_str::<Value>(json) else {
@@ -69,7 +76,8 @@ pub fn parse_streams(json: &str) -> Vec<Stream> {
             let exe = prop(v, "application.process.binary")
                 .map(normalize_exe)
                 .filter(|e| !e.is_empty())
-                .or_else(|| prop(v, "application.name").map(|n| n.to_ascii_lowercase()))?;
+                .or_else(|| prop(v, "application.name").map(app_name_as_exe))
+                .filter(|e| !e.is_empty())?;
             let pid = prop(v, "application.process.id")
                 .and_then(|p| p.parse().ok())
                 .unwrap_or(0);
@@ -142,12 +150,16 @@ fn spawn(args: &[&str]) -> Result<Child, String> {
         })
 }
 
-/// Waits for a `pactl` with a deadline and returns its output.
+/// Waits for a `pactl` with a deadline and returns its output. The output
+/// is read while it runs: a long answer fills the pipe, and pactl would wait
+/// for room forever if nobody read it.
 fn finish(mut child: Child) -> Result<String, String> {
+    let stdout = read_in_background(child.stdout.take());
+    let stderr = read_in_background(child.stderr.take());
     let deadline = Instant::now() + PACTL_TIMEOUT;
-    loop {
+    let status = loop {
         match child.try_wait() {
-            Ok(Some(_)) => break,
+            Ok(Some(status)) => break status,
             Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(2)),
             _ => {
                 let _ = child.kill();
@@ -155,13 +167,28 @@ fn finish(mut child: Child) -> Result<String, String> {
                 return Err("The sound server didn't answer in time.".into());
             }
         }
-    }
-    let out = child.wait_with_output().map_err(|e| e.to_string())?;
-    if out.status.success() {
-        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    let text = |reader: std::thread::JoinHandle<Vec<u8>>| {
+        String::from_utf8_lossy(&reader.join().unwrap_or_default()).into_owned()
+    };
+    if status.success() {
+        Ok(text(stdout))
     } else {
-        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+        Err(text(stderr).trim().to_string())
     }
+}
+
+/// Reads all of a child's output on its own thread.
+fn read_in_background(
+    pipe: Option<impl Read + Send + 'static>,
+) -> std::thread::JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        if let Some(mut pipe) = pipe {
+            let _ = pipe.read_to_end(&mut bytes);
+        }
+        bytes
+    })
 }
 
 fn pactl(args: &[&str]) -> Result<String, String> {
@@ -338,6 +365,28 @@ pub fn stop_dual(module: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_app_known_only_by_its_name_reads_back_the_same() {
+        use crate::core::config::{AppRule, Config};
+        let exe = app_name_as_exe("Firefox Web/Browser");
+        assert_eq!(exe, "firefox web browser");
+        let toml = format!("[[group]]\nname = \"Web\"\napps = [\"{exe}\"]\n");
+        let back = Config::parse(&toml).unwrap();
+        assert_eq!(back.groups[0].apps, vec![AppRule::Exe(exe)]);
+        assert_eq!(app_name_as_exe("  "), "");
+    }
+
+    #[test]
+    fn a_long_answer_doesnt_stall() {
+        let child = Command::new("sh")
+            .args(["-c", "head -c 200000 /dev/zero"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        assert_eq!(finish(child).unwrap().len(), 200_000);
+    }
 
     const STREAMS: &str = include_str!("../../tests/fixtures/sink-inputs.json");
     const SINKS: &str = include_str!("../../tests/fixtures/sinks.json");

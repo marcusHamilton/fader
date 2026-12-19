@@ -25,7 +25,8 @@ pub fn serve(path: &Path, on_request: impl Fn(Request) + Send + 'static) -> std:
     }
     let _ = std::fs::remove_file(path);
     let listener = UnixListener::bind(path)?;
-    // Only you can talk to your Fader.
+    // Only you can talk to your Fader. The folder is private already, so the
+    // moment before this applies doesn't matter.
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
     std::thread::Builder::new()
         .name("fader-ipc".into())
@@ -56,10 +57,16 @@ pub fn serve(path: &Path, on_request: impl Fn(Request) + Send + 'static) -> std:
 
 /// The longest command line accepted.
 const MAX_LINE: u64 = 4096;
+/// How long a command waits for the running copy's answer. The copy gives
+/// itself 5 s to answer, so this is a little longer.
+const ANSWER_WAIT: Duration = Duration::from_secs(6);
 
 /// Sends one command to the running Fader and returns its answer.
 pub fn send(path: &Path, line: &str) -> std::io::Result<String> {
     let mut s = UnixStream::connect(path)?;
+    // A copy that's stuck must not hang the command line or a new start.
+    s.set_read_timeout(Some(ANSWER_WAIT))?;
+    s.set_write_timeout(Some(ANSWER_WAIT))?;
     writeln!(s, "{line}")?;
     let mut answer = String::new();
     BufReader::new(&s).read_line(&mut answer)?;

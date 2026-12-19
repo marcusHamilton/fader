@@ -267,7 +267,8 @@ pub fn install(bytes: &[u8]) -> Result<PathBuf, String> {
     let new = dir.join("fader.new.exe");
     let old = dir.join("fader.old.exe");
     let _ = std::fs::remove_file(&old);
-    std::fs::write(&new, bytes).map_err(|e| format!("Couldn't save the update: {e}"))?;
+    crate::core::settings::write_whole(&new, bytes)
+        .map_err(|e| format!("Couldn't save the update: {e}"))?;
     if let Err(e) = std::fs::rename(&exe, &old) {
         let _ = std::fs::remove_file(&new);
         return Err(format!("Couldn't replace Fader: {e}"));

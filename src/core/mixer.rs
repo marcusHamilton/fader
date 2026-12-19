@@ -44,9 +44,16 @@ const NOT_A_GAME: &[&str] = &[
     "searchhost",
     "startmenuexperiencehost",
     "applicationframehost",
+    // Linux desktops' own shells and panels.
+    "gnome-shell",
+    "plasmashell",
+    "kwin_x11",
+    "xfdesktop",
+    "xfce4-panel",
+    "cinnamon",
 ];
 
-/// Windows' own shell and Fader itself: never "the game in front".
+/// The desktop's own shell and Fader itself: never "the game in front".
 pub fn is_shell_app(exe: &str) -> bool {
     NOT_A_GAME.contains(&exe)
 }
