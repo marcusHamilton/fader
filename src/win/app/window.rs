@@ -7,6 +7,9 @@ const SETTINGS_FILTER: &str = "Fader settings (*.toml)\0*.toml\0";
 
 impl App {
     pub(super) fn open_flyout(&mut self) {
+        if self.flyout.as_ref().is_some_and(|f| !f.alive()) {
+            self.flyout = None;
+        }
         if self.flyout.is_none() {
             self.flyout = Flyout::new();
             if self.flyout.is_none() {
@@ -135,6 +138,16 @@ impl App {
         res
     }
 
+    /// A message that arrived while the app was busy. A panel that's back in
+    /// front by now stays open.
+    pub(super) fn on_flyout_later(&mut self, msg: u32, wp: WPARAM, lp: LPARAM) {
+        let back_in_front = self.flyout.as_ref().is_some_and(|f| f.in_front());
+        if msg == WM_ACTIVATE && back_in_front {
+            return;
+        }
+        let _ = self.on_flyout(msg, wp, lp);
+    }
+
     /// Does what the window asked. Returns whether the window needs a fresh screen.
     pub(super) fn run_ui(&mut self, cmd: UiCmd) -> bool {
         if cmd
@@ -174,10 +187,16 @@ impl App {
                 false
             }
             UiCmd::AddAppMenu(g) => match self.pick_app(g) {
-                Some(rule) => self.edit(Edit::AddApp(g, rule)),
+                Some(rule) => {
+                    self.edit(Edit::AddApp(g, rule));
+                    true
+                }
                 None => true,
             },
-            UiCmd::Edit(e) => self.edit(e),
+            UiCmd::Edit(e) => {
+                self.edit(e);
+                true
+            }
             UiCmd::UpdateAction => {
                 let next = self.updater.press(self.update_source());
                 self.update_next(next);
@@ -262,7 +281,10 @@ impl App {
     /// Saves where the start level slider was let go.
     fn save_start_level(&mut self, level: f32) -> bool {
         match self.flyout.as_ref().map(|f| f.ctl.page) {
-            Some(Page::Group(g)) => self.edit(Edit::SetStartLevel(g, Some(percent(level)))),
+            Some(Page::Group(g)) => {
+                self.edit(Edit::SetStartLevel(g, Some(percent(level))));
+                true
+            }
             _ => true,
         }
     }

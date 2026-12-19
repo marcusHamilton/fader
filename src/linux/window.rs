@@ -71,7 +71,9 @@ impl UiWindow {
 
     /// Shows a new screen and fits the window to it.
     pub fn set_screen(&mut self, screen: Screen, fonts: &Fonts) {
-        self.ctl.set_screen(screen, fonts);
+        if !self.ctl.set_screen(screen, fonts) {
+            return;
+        }
         self.fit();
         self.window.request_redraw();
     }

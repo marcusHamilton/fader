@@ -6,17 +6,14 @@ use super::*;
 
 impl App {
     pub(super) fn update_source(&self) -> Option<update::Source> {
-        update::source(
-            &self.settings.config.updates.repo,
-            update::read_token(&util::config_dir()),
-        )
+        update_source_for(&self.settings)
     }
 
     /// Starts what the updater asked for.
     pub(super) fn update_next(&mut self, next: update::Next) {
         let send = self.send.clone();
         match next {
-            update::Next::Nothing => {}
+            update::Next::Nothing => return,
             update::Next::Check(src) => {
                 std::thread::spawn(move || {
                     let r = update::check(&linux_update::fetch, &src, update::current_build());
@@ -47,6 +44,8 @@ impl App {
                 let auto = self.settings.config.updates.auto;
                 let next = self.updater.checked(r, auto, self.update_source());
                 self.update_next(next);
+                // The check's result shows even when there's nothing to do next.
+                self.refresh_settings_page();
             }
             Msg::Installed(r) => {
                 if let Err(e) = &r {
@@ -72,4 +71,13 @@ impl App {
             self.refresh_window();
         }
     }
+}
+
+/// Where updates come from, for these settings: the repository and the
+/// token, read from disk each time so a newly added token counts.
+pub(super) fn update_source_for(settings: &SettingsFile) -> Option<update::Source> {
+    update::source(
+        &settings.config.updates.repo,
+        update::read_token(&util::config_dir()),
+    )
 }

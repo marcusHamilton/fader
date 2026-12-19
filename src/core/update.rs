@@ -377,13 +377,15 @@ impl Updater {
     }
 
     /// Called from the regular poll: starts a check when one is due.
-    pub fn poll(&mut self, src: Option<Source>) -> Next {
+    /// Called often; checks when one is due. `src` reads the settings and
+    /// token, so it's only called then.
+    pub fn poll(&mut self, src: impl FnOnce() -> Option<Source>) -> Next {
         let now = std::time::Instant::now();
         if now < self.next_check {
             return Next::Nothing;
         }
         self.next_check = now + CHECK_EVERY;
-        self.check(src)
+        self.check(src())
     }
 
     /// Check now (the Settings button, or a scheduled check).
@@ -562,7 +564,7 @@ mod tests {
         };
         let mut u = Updater::default();
         assert_eq!(
-            u.poll(src()),
+            u.poll(src),
             Next::Nothing,
             "not before the first check is due"
         );

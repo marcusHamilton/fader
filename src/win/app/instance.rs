@@ -7,7 +7,9 @@ use windows::Win32::Foundation::{
     CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, LPARAM, WPARAM,
 };
 use windows::Win32::System::Threading::CreateMutexW;
-use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW, WM_CLOSE};
+use windows::Win32::UI::WindowsAndMessaging::{
+    AllowSetForegroundWindow, FindWindowW, GetWindowThreadProcessId, PostMessageW, WM_CLOSE,
+};
 
 /// How long a freshly updated Fader waits for the old one to exit.
 const HANDOVER_TRIES: u32 = 50;
@@ -59,13 +61,24 @@ pub fn wait_for_old_copy() {
     }
 }
 
-/// Asks the running Fader to open its window, as the Start menu shortcut expects.
+/// Asks the running Fader to open its window, as the Start menu shortcut
+/// expects. Windows lets a program bring itself to the front only when the
+/// one in front allows it, so this copy (just started by the user) does.
 pub fn open_running_copy() {
-    // SAFETY: a static class name; the message carries no pointers.
-    unsafe {
-        if let Ok(window) = FindWindowW(w!("FaderMain"), None) {
-            let _ = PostMessageW(Some(window), WM_OPEN_WINDOW, WPARAM(0), LPARAM(0));
+    for _ in 0..10 {
+        // SAFETY: a static class name; the message carries no pointers, and
+        // the process id is written to a local.
+        unsafe {
+            if let Ok(window) = FindWindowW(w!("FaderMain"), None) {
+                let mut pid = 0u32;
+                GetWindowThreadProcessId(window, Some(&mut pid));
+                let _ = AllowSetForegroundWindow(pid);
+                let _ = PostMessageW(Some(window), WM_OPEN_WINDOW, WPARAM(0), LPARAM(0));
+                return;
+            }
         }
+        // The running copy may still be starting up.
+        std::thread::sleep(HANDOVER_STEP);
     }
 }
 

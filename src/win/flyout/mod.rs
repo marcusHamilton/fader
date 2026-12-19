@@ -37,6 +37,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_PAINT, WM_SETCURSOR, WM_SYSCHAR, WM_SYSKEYDOWN, WNDCLASSW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
     WS_POPUP,
 };
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetForegroundWindow, IsWindow, WM_CAPTURECHANGED, WM_CLOSE,
+};
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
@@ -118,6 +121,18 @@ impl Flyout {
         })
     }
 
+    /// Whether the window still exists. Windows can destroy it on shutdown.
+    pub fn alive(&self) -> bool {
+        // SAFETY: IsWindow accepts any handle value, live or not.
+        unsafe { IsWindow(Some(self.hwnd)).as_bool() }
+    }
+
+    /// Whether the window is the one the user is working in.
+    pub fn in_front(&self) -> bool {
+        // SAFETY: takes no arguments; only reads which window is in front.
+        unsafe { GetForegroundWindow() == self.hwnd }
+    }
+
     pub fn visible(&self) -> bool {
         // SAFETY: `self.hwnd` is this window, alive until `self` drops.
         unsafe { IsWindowVisible(self.hwnd).as_bool() }
@@ -129,7 +144,9 @@ impl Flyout {
 
     /// Shows a new screen, resizing the window to fit it.
     pub fn set_screen(&mut self, screen: Screen) {
-        self.ctl.set_screen(screen, &self.gfx);
+        if !self.ctl.set_screen(screen, &self.gfx) {
+            return;
+        }
         self.fit();
         self.invalidate();
     }
@@ -141,11 +158,11 @@ impl Flyout {
 
     /// Opens the panel on the screen with the pointer, in the system theme.
     pub fn show(&mut self, screen: Screen) {
-        self.ctl.theme = if is_light_theme() {
+        self.ctl.set_theme(if is_light_theme() {
             Theme::LIGHT
         } else {
             Theme::DARK
-        };
+        });
         self.move_to_pointer_screen();
         self.set_border(self.ctl.theme.border);
         self.ctl.ui = Default::default();
@@ -178,6 +195,13 @@ impl Flyout {
             // Clicking anywhere else closes the panel, like Windows' own volume flyout.
             WM_ACTIVATE if low_word(wp.0) == 0 => done(self.hide()),
             WM_ACTIVATE => done(Vec::new()),
+            // Alt+F4 hides the panel like Esc does; it must never destroy it.
+            WM_CLOSE => done(self.hide()),
+            // Another window took the mouse mid-drag: end the drag there.
+            WM_CAPTURECHANGED if self.ctl.drag.is_some() => {
+                let out = self.ctl.mouse_up();
+                done(self.apply(out))
+            }
             WM_MOUSEMOVE => self.on_mouse_move(lp),
             WM_MOUSELEAVE => {
                 self.tracking_leave = false;
@@ -389,8 +413,11 @@ impl Flyout {
 
 impl Drop for Flyout {
     fn drop(&mut self) {
-        // SAFETY: the window was created by `Flyout::new` and is destroyed
-        // only here.
+        if !self.alive() {
+            return;
+        }
+        // SAFETY: the window was created by `Flyout::new`, is still alive and
+        // is destroyed only here.
         unsafe {
             let _ = DestroyWindow(self.hwnd);
         }

@@ -19,7 +19,7 @@ use crate::win::ui::{self, MenuItem, Osd, OsdRow, Tray, WM_TRAY};
 use crate::win::update as win_update;
 use crate::win::util::{config_path, data_dir, log, pcwstr, wide};
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
@@ -39,6 +39,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CS_DBLCLKS, MSG, SW_SHOWNORMAL, WINDOW_EX_STYLE, WM_DESTROY, WM_HOTKEY, WM_LBUTTONDBLCLK,
     WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_OVERLAPPED,
 };
+use windows::Win32::UI::WindowsAndMessaging::{WM_ACTIVATE, WM_CAPTURECHANGED, WM_CLOSE};
 
 mod actions;
 mod cli;
@@ -47,6 +48,7 @@ mod menus;
 mod outputs;
 mod startup;
 mod updates;
+use updates::update_source_for;
 mod window;
 
 use cli::cli;
@@ -103,12 +105,19 @@ struct App {
     /// settings itself, so when a route is taken out the app is given back
     /// the default the next time it plays, even if it was closed then.
     ever_routed: HashSet<String>,
+    /// Routes that failed, so each is logged once while it's retried.
+    route_failures: HashSet<(String, String)>,
     /// The last app in front that wasn't Windows' shell or Fader, so the
     /// "window in front" group still means your game while Fader's window is open.
     front: Option<String>,
     /// What the last export or import did, shown on the Settings page.
     settings_notice: Option<crate::core::view::Notice>,
     mirror: Option<Mirror>,
+    /// The settings turn dual output on, but a device isn't plugged in yet:
+    /// it starts as soon as both are there.
+    mirror_waiting: bool,
+    /// The next poll takes what's playing as it is, without start levels.
+    keep_playing_levels: bool,
     mirror_level: u8,
     mirror_muted: bool,
     hotkeys: Vec<i32>,
@@ -130,20 +139,28 @@ type Deferred = Box<dyn FnOnce(&mut App)>;
 thread_local! {
     /// Work that arrived while the app was busy (a menu or dialog runs its
     /// own message loop while the app is borrowed). It runs right after.
-    static LATER: RefCell<Vec<Deferred>> = const { RefCell::new(Vec::new()) };
+    static LATER: RefCell<VecDeque<Deferred>> = const { RefCell::new(VecDeque::new()) };
 }
 
 /// Runs `f` on the app now, or skips it if the app is busy. For things that
 /// only matter in the moment, like a timer tick or a mouse move.
 fn with_app(f: impl FnOnce(&mut App)) {
-    APP.with(|a| {
-        if let Ok(mut a) = a.try_borrow_mut() {
+    try_with_app(f);
+}
+
+/// Runs `f` on the app now if it's free. Returns whether it ran.
+fn try_with_app(f: impl FnOnce(&mut App)) -> bool {
+    let ran = APP.with(|a| match a.try_borrow_mut() {
+        Ok(mut a) => {
             if let Some(app) = a.as_mut() {
                 f(app);
             }
+            true
         }
+        Err(_) => false,
     });
     run_deferred();
+    ran
 }
 
 /// Runs `f` on the app now, or as soon as it's free. For things that must not
@@ -151,7 +168,7 @@ fn with_app(f: impl FnOnce(&mut App)) {
 fn with_app_or_later(f: impl FnOnce(&mut App) + 'static) {
     let busy = APP.with(|a| a.try_borrow_mut().is_err());
     if busy {
-        LATER.with(|l| l.borrow_mut().push(Box::new(f)));
+        LATER.with(|l| l.borrow_mut().push_back(Box::new(f)));
     } else {
         with_app(f);
     }
@@ -159,10 +176,7 @@ fn with_app_or_later(f: impl FnOnce(&mut App) + 'static) {
 
 fn run_deferred() {
     loop {
-        let next = LATER.with(|l| {
-            let mut l = l.borrow_mut();
-            (!l.is_empty()).then(|| l.remove(0))
-        });
+        let next = LATER.with(|l| l.borrow_mut().pop_front());
         let Some(f) = next else { break };
         let ran = APP.with(|a| match a.try_borrow_mut() {
             Ok(mut a) => {
@@ -172,7 +186,7 @@ fn run_deferred() {
                 true
             }
             Err(_) => {
-                LATER.with(|l| l.borrow_mut().insert(0, f));
+                LATER.with(|l| l.borrow_mut().push_front(f));
                 false
             }
         });
@@ -182,11 +196,18 @@ fn run_deferred() {
     }
 }
 
+/// Added after `--updated` when the copy that installed the update had dual
+/// output on, so the new copy carries on where it left off.
+const DUAL_OUTPUT_ON: &str = "--dual-output-on";
+
 pub fn run(args: Vec<String>) -> i32 {
-    let updated = args.len() == 1 && args[0] == "--updated";
-    if !args.is_empty() && !updated {
-        return cli(&args);
-    }
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    let (updated, dual_output_on) = match words[..] {
+        [] => (false, false),
+        ["--updated"] => (true, false),
+        ["--updated", DUAL_OUTPUT_ON] => (true, true),
+        _ => return cli(&args),
+    };
     // SAFETY: takes a constant; must come before any window is made.
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -220,7 +241,12 @@ pub fn run(args: Vec<String>) -> i32 {
         }
     };
     let mut app = App::new(hwnd, settings, en);
+    // After an update, apps already playing keep the levels they have.
+    app.keep_playing_levels = updated;
     app.start(config_err);
+    if dual_output_on && app.mirror.is_none() {
+        app.start_mirror_when_ready();
+    }
     APP.with(|a| *a.borrow_mut() = Some(app));
     forward_flyout_messages();
     run_message_loop(hwnd);
@@ -278,13 +304,24 @@ fn create_main_window() -> windows::core::Result<HWND> {
     }
 }
 
-/// Sends the mixer window's messages to the app.
+/// Sends the mixer window's messages to the app. While a menu or file box
+/// keeps the app busy, the messages that close the panel or end a drag are
+/// kept for afterwards; the rest only matter in the moment.
 fn forward_flyout_messages() {
     crate::win::flyout::HANDLER.with(|h| {
         *h.borrow_mut() = Some(Box::new(|_hwnd, msg, wp, lp| {
             let mut out = None;
-            with_app(|a| out = a.on_flyout(msg, wp, lp));
-            out
+            if try_with_app(|a| out = a.on_flyout(msg, wp, lp)) {
+                return out;
+            }
+            match msg {
+                WM_ACTIVATE | WM_CLOSE | WM_CAPTURECHANGED => {
+                    with_app_or_later(move |a| a.on_flyout_later(msg, wp, lp));
+                    // Default handling of WM_CLOSE would destroy the panel.
+                    (msg == WM_CLOSE).then_some(LRESULT(0))
+                }
+                _ => None,
+            }
         }))
     });
 }
@@ -317,11 +354,14 @@ impl App {
             routed: HashMap::new(),
             routing_failed: false,
             ever_routed: outputs::load_ever_routed(),
+            route_failures: HashSet::new(),
             front: None,
             settings_notice: None,
             mirror: None,
             mirror_level,
             mirror_muted: false,
+            mirror_waiting: false,
+            keep_playing_levels: false,
             hotkeys: Vec::new(),
             tray: Tray::new(hwnd, ui::make_icon()),
             osd: Osd::new(),
@@ -346,7 +386,7 @@ impl App {
             self.sync_startup();
         }
         if self.settings.config.mirror.enabled {
-            self.start_mirror(false);
+            self.start_mirror_when_ready();
         }
         self.poll();
         self.update_tip();
@@ -460,12 +500,16 @@ impl App {
     /// Runs every 1.5 s: starting levels for newly opened apps, device
     /// routes, update checks, and keeping the tray tip current.
     fn poll(&mut self) {
-        let next = self.updater.poll(self.update_source());
+        let (updater, settings) = (&mut self.updater, &self.settings);
+        let next = updater.poll(|| update_source_for(settings));
         self.update_next(next);
-        let list = audio::sessions(&self.en, &mut self.names);
+        let sessions = audio::read_sessions(&self.en, &mut self.names);
+        let list = sessions.list;
         self.set_start_levels(&list);
-        let present: HashSet<&str> = list.iter().map(|s| s.key.as_str()).collect();
-        self.seen.retain(|k| present.contains(k.as_str()));
+        if sessions.complete {
+            let present: HashSet<&str> = list.iter().map(|s| s.key.as_str()).collect();
+            self.seen.retain(|k| present.contains(k.as_str()));
+        }
         // Remember the game while it's in front, for the window and tray.
         self.front_exe(&list);
         self.check_mirror();
@@ -474,6 +518,10 @@ impl App {
 
     /// Apps that just started join their group at its current level.
     fn set_start_levels(&mut self, list: &[LiveSession]) {
+        if std::mem::take(&mut self.keep_playing_levels) {
+            self.seen.extend(list.iter().map(|s| s.key.clone()));
+            return;
+        }
         let matcher = Matcher::new(&self.settings.config.groups);
         for session in list {
             if !self.seen.insert(session.key.clone()) {
@@ -502,9 +550,15 @@ impl App {
     /// copies "the default device" and that changes.
     fn check_mirror(&mut self) {
         let Some(mirror) = &self.mirror else {
+            if self.mirror_waiting && self.mirror_ends().is_ok() {
+                log("Both dual output devices are here now");
+                self.start_mirror(false);
+                self.update_tip();
+                self.refresh_flyout();
+            }
             return;
         };
-        if mirror.shared.failed() {
+        if mirror.shared.failed() || !mirror.running() {
             let why = mirror
                 .shared
                 .status
@@ -578,7 +632,7 @@ impl App {
             self.mirror_level = self.settings.config.mirror.volume;
             self.stop_mirror();
             if self.settings.config.mirror.enabled {
-                self.start_mirror(false);
+                self.start_mirror_when_ready();
             }
         }
         self.unroute_removed();
@@ -591,8 +645,9 @@ impl App {
         log("Settings reloaded");
     }
 
-    /// Applies an edit from the window, saves the settings (core::settings
-    /// guards the file) and puts them to use.
+    /// Saves a change made in the window (core::settings guards the file)
+    /// and puts it to use. Returns false if it was refused; the window or a
+    /// notification then says why.
     fn edit(&mut self, e: Edit) -> bool {
         let deleting = matches!(e, Edit::Delete(_));
         let added = matches!(e, Edit::AddGroup);
@@ -603,7 +658,7 @@ impl App {
                     Some(f) => f.ctl.error = Some(msg),
                     None => self.tray.notify("Settings not saved", &msg, true),
                 }
-                return true;
+                return false;
             }
         };
         self.unregister_hotkeys();

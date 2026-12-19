@@ -6,10 +6,7 @@ use super::*;
 
 impl App {
     pub(super) fn update_source(&self) -> Option<update::Source> {
-        update::source(
-            &self.settings.config.updates.repo,
-            update::read_token(&data_dir()),
-        )
+        update_source_for(&self.settings)
     }
 
     /// Runs `job` on its own thread and hands the result back to the UI
@@ -36,7 +33,7 @@ impl App {
     /// Starts what the updater asked for.
     pub(super) fn update_next(&mut self, next: update::Next) {
         match next {
-            update::Next::Nothing => {}
+            update::Next::Nothing => return,
             update::Next::Check(src) => self.update_thread(move || {
                 UpdateDone::Checked(update::check(
                     &win_update::fetch,
@@ -68,6 +65,8 @@ impl App {
                 let auto = self.settings.config.updates.auto;
                 let next = self.updater.checked(r, auto, self.update_source());
                 self.update_next(next);
+                // The check's result shows even when there's nothing to do next.
+                self.refresh_settings_page();
             }
             UpdateDone::Installed(r) => {
                 if let Err(e) = &r {
@@ -75,7 +74,12 @@ impl App {
                 }
                 if let Some(exe) = self.updater.installed(r) {
                     log("Update installed; restarting");
-                    match std::process::Command::new(&exe).arg("--updated").spawn() {
+                    let mut restart = std::process::Command::new(&exe);
+                    restart.arg("--updated");
+                    if self.mirror.is_some() {
+                        restart.arg(DUAL_OUTPUT_ON);
+                    }
+                    match restart.spawn() {
                         Ok(_) => quit(),
                         Err(e) => {
                             self.updater.status = update::Status::Failed(format!(
@@ -98,4 +102,13 @@ impl App {
             self.refresh_flyout();
         }
     }
+}
+
+/// Where updates come from, for these settings: the repository and the
+/// token, read from disk each time so a newly added token counts.
+pub(super) fn update_source_for(settings: &SettingsFile) -> Option<update::Source> {
+    update::source(
+        &settings.config.updates.repo,
+        update::read_token(&data_dir()),
+    )
 }

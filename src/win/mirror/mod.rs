@@ -19,6 +19,11 @@ const WAIT_MS: u32 = 200;
 const RETRY_STEP: Duration = Duration::from_millis(500);
 const MAX_RETRY_STEPS: u32 = 10;
 const STOP_POLL: Duration = Duration::from_millis(100);
+/// How long turning dual output off waits for the copy to finish before
+/// leaving it to end on its own (a driver can hang in a call for seconds).
+const STOP_WAIT: Duration = Duration::from_secs(1);
+/// A copy that ran this long was healthy, so the retry backoff starts over.
+const HEALTHY_RUN: Duration = Duration::from_secs(30);
 
 /// Settings the main thread can change while the copy runs.
 pub struct MirrorShared {
@@ -51,11 +56,15 @@ impl MirrorShared {
         self.failed.store(true, Ordering::Relaxed);
     }
 
+    /// Records what the copy is doing. The log gets a line only when that
+    /// changes, so an unplugged device doesn't fill it with retries.
     fn set_status(&self, s: impl Into<String>) {
         let s = s.into();
-        log(format!("Dual output: {s}"));
         if let Ok(mut status) = self.status.lock() {
-            *status = s;
+            if *status != s {
+                log(format!("Dual output: {s}"));
+                *status = s;
+            }
         }
     }
 }
@@ -97,11 +106,33 @@ impl Mirror {
         }
     }
 
-    pub fn stop(mut self) {
+    /// Whether the copy thread is still going. It ends early only if it
+    /// couldn't start or panicked.
+    pub fn running(&self) -> bool {
+        self.thread.as_ref().is_some_and(|t| !t.is_finished())
+    }
+
+    /// Turns dual output off.
+    pub fn stop(self) {
+        drop(self);
+    }
+}
+
+impl Drop for Mirror {
+    fn drop(&mut self) {
         self.shared.stop.store(true, Ordering::Relaxed);
-        if let Some(thread) = self.thread.take() {
+        let Some(thread) = self.thread.take() else {
+            return;
+        };
+        let until = Instant::now() + STOP_WAIT;
+        while !thread.is_finished() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        if thread.is_finished() {
             let _ = thread.join();
         }
+        // Otherwise the thread owns all it uses and ends once the driver
+        // call it's stuck in returns.
     }
 }
 
@@ -112,9 +143,13 @@ fn copy_until_stopped(shared: &MirrorShared, from: &str, to: &str) {
     let _priority = ProAudioPriority::start();
     let mut failures = 0u32;
     while !shared.stopping() {
+        let started = Instant::now();
         match copy(shared, from, to) {
             Ok(()) => break,
             Err(e) => {
+                if started.elapsed() >= HEALTHY_RUN {
+                    failures = 0;
+                }
                 failures += 1;
                 shared.set_status(format!("paused, will retry ({e})"));
                 sleep_unless_stopped(shared, RETRY_STEP * failures.min(MAX_RETRY_STEPS));

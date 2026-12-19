@@ -137,18 +137,37 @@ pub fn foreground_exe(names: &mut NameCache, sessions: &[LiveSession]) -> Option
 
 /// All app sessions on all active output devices, skipping finished ones.
 pub fn sessions(devices: &IMMDeviceEnumerator, names: &mut NameCache) -> Vec<LiveSession> {
-    let mut found = Vec::new();
+    read_sessions(devices, names).list
+}
+
+/// What's playing, and whether every device could be read. A device can
+/// refuse for a moment while the default changes or after sleep, so a list
+/// that isn't complete says nothing about apps that seem to be gone.
+pub struct Sessions {
+    pub list: Vec<LiveSession>,
+    pub complete: bool,
+}
+
+pub fn read_sessions(devices: &IMMDeviceEnumerator, names: &mut NameCache) -> Sessions {
+    let mut list = Vec::new();
     let Ok(outputs) = outputs(devices) else {
-        return found;
+        return Sessions {
+            list,
+            complete: false,
+        };
     };
+    let mut complete = true;
     for (_, device) in outputs {
-        if let Err(e) = sessions_on(&device, names, &mut found) {
+        if let Err(e) = sessions_on(&device, names, &mut list) {
             log(format!("Couldn't read the apps on a device: {e}"));
+            complete = false;
         }
     }
-    let pids: Vec<u32> = found.iter().map(|s| s.info.pid).collect();
-    names.retain(&pids);
-    found
+    if complete {
+        let pids: Vec<u32> = list.iter().map(|s| s.info.pid).collect();
+        names.retain(&pids);
+    }
+    Sessions { list, complete }
 }
 
 fn sessions_on(

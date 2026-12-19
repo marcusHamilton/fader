@@ -207,9 +207,23 @@ impl Controller {
         }
     }
 
-    pub fn set_screen(&mut self, screen: Screen, m: &dyn Measure) {
+    /// Shows `screen`. Returns false when it's the one already showing, so
+    /// the window has nothing to redraw.
+    pub fn set_screen(&mut self, screen: Screen, m: &dyn Measure) -> bool {
+        if self.layout.is_some() && self.screen.as_ref() == Some(&screen) {
+            return false;
+        }
         self.screen = Some(screen);
         self.relayout(m);
+        true
+    }
+
+    /// Switches light or dark. The next screen is laid out again.
+    pub fn set_theme(&mut self, theme: Theme) {
+        if self.theme != theme {
+            self.theme = theme;
+            self.layout = None;
+        }
     }
 
     /// Size of the window content in DIPs.
@@ -275,6 +289,7 @@ impl Controller {
         self.confirm_delete = false;
         self.error = None;
         self.ui = Interaction::default();
+        self.layout = None;
         cmds.push(UiCmd::Refresh);
     }
 
@@ -303,6 +318,8 @@ impl Controller {
         self.confirm_delete = false;
         self.error = None;
         self.page = Page::Mixer;
+        // Laid out afresh when it opens, without this time's hover.
+        self.layout = None;
         cmds
     }
 
@@ -946,5 +963,16 @@ mod tests {
         c.open_picker(Pick::Output);
         c.key(VK_ESCAPE, 0);
         assert_eq!(c.page, Page::Mixer);
+    }
+
+    #[test]
+    fn an_unchanged_screen_needs_no_redraw() {
+        let mut c = ctl(mixer_screen(), Page::Mixer);
+        assert!(!c.set_screen(mixer_screen(), &Approx));
+        c.set_theme(Theme::LIGHT);
+        assert!(
+            c.set_screen(mixer_screen(), &Approx),
+            "a new theme draws again"
+        );
     }
 }

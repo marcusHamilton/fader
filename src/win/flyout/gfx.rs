@@ -26,6 +26,7 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_WORD_WRAPPING_NO_WRAP,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+use windows::Win32::Graphics::Gdi::InvalidateRect;
 
 /// A text style: size in tenths of a DIP, bold, alignment and icon font.
 type FormatKey = (u32, bool, u8, bool);
@@ -88,8 +89,12 @@ impl Gfx {
         let lost = unsafe { target.rt.EndDraw(None, None) }.is_err();
         if lost {
             // The graphics device went away (driver update, sleep): make a
-            // new target on the next paint.
+            // new target and paint again.
             self.target = None;
+            // SAFETY: `hwnd` is the live window being painted.
+            unsafe {
+                let _ = InvalidateRect(Some(hwnd), None, false);
+            }
         }
     }
 

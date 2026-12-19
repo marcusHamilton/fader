@@ -11,4 +11,4 @@ pub use devices::{
     default_output_id, device_by_id, enumerator, master, outputs, set_default_output, MasterVolume,
 };
 pub use routing::PerAppRouting;
-pub use sessions::{foreground_exe, sessions, LiveSession, NameCache};
+pub use sessions::{foreground_exe, read_sessions, sessions, LiveSession, NameCache, Sessions};

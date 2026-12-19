@@ -74,8 +74,23 @@ impl App {
         self.update_tip();
     }
 
+    /// Starts dual output as the settings ask: now, or once a device that
+    /// isn't plugged in yet (Bluetooth, a USB dock) turns up.
+    pub(super) fn start_mirror_when_ready(&mut self) {
+        match self.mirror_ends() {
+            Err(MirrorProblem::Missing(why)) if !self.settings.config.mirror.to.is_empty() => {
+                log(format!("Dual output waits for its devices: {why}"));
+                self.mirror_waiting = true;
+            }
+            _ => {
+                self.start_mirror(false);
+            }
+        }
+    }
+
     /// Returns false (and says why) if it couldn't start.
     pub(super) fn start_mirror(&mut self, loud: bool) -> bool {
+        self.mirror_waiting = false;
         let (from, to) = match self.mirror_ends() {
             Ok(ends) => ends,
             Err(MirrorProblem::Missing(msg)) => {
@@ -102,7 +117,7 @@ impl App {
     }
 
     /// The devices dual output copies from and to, as the settings name them.
-    fn mirror_ends(&self) -> Result<(DeviceInfo, DeviceInfo), MirrorProblem> {
+    pub(super) fn mirror_ends(&self) -> Result<(DeviceInfo, DeviceInfo), MirrorProblem> {
         let devs = self.devices();
         let default = audio::default_output_id(&self.en);
         let cfg = &self.settings.config.mirror;
@@ -132,6 +147,7 @@ impl App {
     }
 
     pub(super) fn stop_mirror(&mut self) {
+        self.mirror_waiting = false;
         if let Some(m) = self.mirror.take() {
             m.stop();
             log("Dual output off");
@@ -250,10 +266,17 @@ impl App {
             {
                 continue;
             }
-            match routing.set(s.info.pid, Some(&dev.id)) {
-                Ok(()) => log(format!("{} now plays on {}", s.info.exe, dev.name)),
-                Err(e) => log(format!("Couldn't send {} to {}: {e}", s.info.exe, dev.name)),
+            if let Err(e) = routing.set(s.info.pid, Some(&dev.id)) {
+                // Tried again next poll; logged once per app and device.
+                if self
+                    .route_failures
+                    .insert((s.info.exe.clone(), dev.id.clone()))
+                {
+                    log(format!("Couldn't send {} to {}: {e}", s.info.exe, dev.name));
+                }
+                continue;
             }
+            log(format!("{} now plays on {}", s.info.exe, dev.name));
             self.routed
                 .insert(s.info.pid, (s.info.exe.clone(), dev.id.clone()));
             changed |= self.ever_routed.insert(s.info.exe.clone());
@@ -294,7 +317,7 @@ fn save_ever_routed(apps: &HashSet<String>) {
 }
 
 /// Why dual output can't start.
-enum MirrorProblem {
+pub(super) enum MirrorProblem {
     /// A device the settings name isn't plugged in, or none is chosen.
     Missing(String),
     /// Both ends are the same device, which would loop the sound.

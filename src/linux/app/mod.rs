@@ -36,6 +36,7 @@ mod desktop;
 mod outputs;
 mod ui;
 mod updates;
+use updates::update_source_for;
 
 use cli::cli;
 use desktop::*;
@@ -45,7 +46,6 @@ const SYSTEM_LABEL: &str = crate::core::edit::SYSTEM_SOUNDS;
 
 /// Things that happen on other threads and reach the app.
 pub enum Msg {
-    /// A grabbed X11 key: keycode and modifier state.
     /// A grabbed X11 key: keycode, modifier state, and whether it's a repeat.
     Key(u8, u16, bool),
     Request(Request),
@@ -279,13 +279,12 @@ impl App {
         log("Fader stopped");
     }
 
-    /// Every 1.5 s: start levels for apps that just began playing, routes,
-    /// and keeping the window current.
     /// Runs every 1.5 s: starting levels for newly opened apps, device
     /// routes, update checks, and keeping dual output and the window current.
     fn poll(&mut self) {
         self.next_poll = Instant::now() + POLL;
-        let next = self.updater.poll(self.update_source());
+        let (updater, settings) = (&mut self.updater, &self.settings);
+        let next = updater.poll(|| update_source_for(settings));
         self.update_next(next);
         let list = self.streams();
         let present: HashSet<u32> = list.iter().map(|s| s.index).collect();
@@ -457,8 +456,9 @@ impl App {
         log("Settings reloaded");
     }
 
-    /// Saves an edit made in the window (core::settings guards the file).
-    /// Saves a change made in the window. Returns false if it was refused.
+    /// Saves a change made in the window (core::settings guards the file)
+    /// and puts it to use. Returns false if it was refused; the window then
+    /// says why.
     fn edit(&mut self, e: Edit) -> bool {
         let deleting = matches!(e, Edit::Delete(_));
         let added = matches!(e, Edit::AddGroup);
