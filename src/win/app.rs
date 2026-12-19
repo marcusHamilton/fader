@@ -5,7 +5,7 @@
 use crate::core::config::{Action, Config, Target, DEFAULT_CONFIG};
 use crate::core::devices::{next_in_cycle, pick_device, DeviceInfo};
 use crate::core::hotkey::Hotkey;
-use crate::core::mixer::{step_level, Matcher};
+use crate::core::mixer::{step_level, ChannelLevels, Matcher};
 use crate::win::audio::{
     self, foreground_exe, get_level, set_level, set_mute, LiveSession, NameCache, PerAppRouting,
 };
@@ -59,6 +59,7 @@ struct App {
     en: IMMDeviceEnumerator,
     names: NameCache,
     seen: HashSet<String>,
+    levels: ChannelLevels,
     routing: Option<PerAppRouting>,
     routed: HashMap<u32, String>,
     mirror: Option<Mirror>,
@@ -158,6 +159,7 @@ pub fn run(args: Vec<String>) -> i32 {
         en,
         names: NameCache::default(),
         seen: HashSet::new(),
+        levels: ChannelLevels::default(),
         routing: None,
         routed: HashMap::new(),
         mirror: None,
@@ -335,6 +337,12 @@ impl App {
                     let (list, focused) = sessions.as_ref().expect("filled above");
                     rows.push(self.channel_action(c, *action, list, focused.as_deref()));
                 }
+                Action::Up(Target::Master)
+                | Action::Down(Target::Master)
+                | Action::Set(Target::Master, _)
+                | Action::ToggleMute(Target::Master) => {
+                    rows.push(self.master_action(*action));
+                }
                 Action::Up(Target::Mirror)
                 | Action::Down(Target::Mirror)
                 | Action::Set(Target::Mirror, _)
@@ -406,7 +414,18 @@ impl App {
                 label = format!("{} ({})", channel.name, f.info.exe);
             }
         }
-        let Some(first) = hits.first() else {
+        // A channel's level is what a hotkey last set it to; before any
+        // hotkey, it's the level of the first app in it.
+        let base = self
+            .levels
+            .get(c)
+            .filter(|_| {
+                !channel
+                    .apps
+                    .contains(&crate::core::config::AppRule::Focused)
+            })
+            .or_else(|| hits.first().map(|s| get_level(s)));
+        let Some((cur, muted)) = base else {
             return OsdRow {
                 label,
                 value: "Not playing".into(),
@@ -414,19 +433,21 @@ impl App {
                 muted: true,
             };
         };
-        let (cur, muted) = get_level(first);
         let (level, mute) = match action {
             Action::Up(_) => (step_level(cur, self.config.step, true), false),
             Action::Down(_) => (step_level(cur, self.config.step, false), muted),
             Action::Set(_, v) => (v as f32 / 100.0, muted),
             _ => (cur, !muted),
         };
+        // Every app in the channel lands on the same level and mute.
         for s in &hits {
             set_level(s, level);
-            if mute != muted {
+            if get_level(s).1 != mute {
                 set_mute(s, mute);
             }
         }
+        let channel = channel.clone();
+        self.levels.remember(&channel, c, level, mute);
         let value = if mute {
             "Muted".to_string()
         } else {
@@ -435,6 +456,34 @@ impl App {
         OsdRow {
             label,
             value,
+            level: Some(level),
+            muted: mute,
+        }
+    }
+
+    fn master_action(&mut self, action: Action) -> OsdRow {
+        let Ok((vol, cur, muted)) = audio::master(&self.en) else {
+            return OsdRow {
+                label: "Windows volume".into(),
+                value: "No output device".into(),
+                level: None,
+                muted: true,
+            };
+        };
+        let (level, mute) = match action {
+            Action::Up(_) => (step_level(cur, self.config.step, true), false),
+            Action::Down(_) => (step_level(cur, self.config.step, false), muted),
+            Action::Set(_, v) => (v as f32 / 100.0, muted),
+            _ => (cur, !muted),
+        };
+        vol.set(level, mute);
+        OsdRow {
+            label: "Windows volume".into(),
+            value: if mute {
+                "Muted".into()
+            } else {
+                format!("{}%", (level * 100.0).round())
+            },
             level: Some(level),
             muted: mute,
         }
@@ -598,6 +647,7 @@ impl App {
                 self.unregister_hotkeys();
                 let mirror_changed = c.mirror != self.config.mirror;
                 self.config = c;
+                self.levels.clear();
                 self.register_hotkeys();
                 if mirror_changed {
                     self.mirror_level = self.config.mirror.volume;
@@ -642,11 +692,16 @@ impl App {
             present.insert(s.key.clone());
             if self.seen.insert(s.key.clone()) {
                 if let Some(c) = m.named_channel(&s.info) {
-                    if let Some(v) = self.config.channels[c].volume {
-                        set_level(s, v as f32 / 100.0);
+                    let channel = &self.config.channels[c];
+                    if let Some((level, muted)) = self.levels.start_level(channel, c) {
+                        set_level(s, level);
+                        set_mute(s, muted);
                         log(format!(
-                            "{} started; set to {v}% ({})",
-                            s.info.exe, self.config.channels[c].name
+                            "{} started; joined {} at {}%{}",
+                            s.info.exe,
+                            channel.name,
+                            (level * 100.0).round(),
+                            if muted { " (muted)" } else { "" }
                         ));
                     }
                 }

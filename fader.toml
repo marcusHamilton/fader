@@ -6,24 +6,29 @@
 step = 5        # how many percent each volume key moves
 osd = true      # show a small level popup when a hotkey changes something
 
-# Channels are groups of apps that share a volume key.
+# Channels are groups of apps that share one level. Each hotkey press sets
+# every app in the channel to the same level, and apps opened later join at
+# that level too.
 # Apps go by their exe name (look in Task Manager > Details).
-#   "@focused"  the app in the front window, i.e. your game while you play it
 #   "@other"    every app not named in another channel
-#   "@system"   Windows' own sounds
+#   "@system"   Windows' own sounds (notifications, dings)
+#   "@focused"  the app in the front window, i.e. your game while you play it
 # "volume" is optional: apps in the channel start at that level when they open.
 
+# Everything except Discord: games, browser, music and Windows sounds.
 [[channel]]
-name = "Game"
-apps = ["@focused"]
+name = "Everything"
+apps = ["@other", "@system"]
 
 [[channel]]
 name = "Discord"
 apps = ["Discord.exe"]
 
-[[channel]]
-name = "Music"
-apps = ["Spotify.exe"]
+# Prefer a key for just the game you're playing? Use this instead of
+# "Everything" (it only changes the app in the front window):
+# [[channel]]
+# name = "Game"
+# apps = ["@focused"]
 
 # Dual output: play everything from one device on a second one as well.
 # Device names can be part of the name Windows shows, e.g. "Speakers" or
@@ -46,22 +51,27 @@ volume = 100      # the second device's own level; "up mirror" and "down mirror"
 [outputs]
 cycle = ["Headphones", "Speakers"]
 
-# Hotkeys work while you play. Actions:
+# Hotkeys work while you play. A key can be bare ("F8") or a combo
+# ("Shift+F8", "Ctrl+Alt+Up"). Modifiers: Ctrl, Alt, Shift, Win.
+# A bare F key is taken from every app while Fader runs, so pick ones your
+# games don't use.
+# Actions:
 #   up <channel>, down <channel>, mute <channel>, set <channel> <0-100>
+#   up master, down master, mute master   the Windows volume (moves Discord too)
 #   mirror                  turn dual output on or off
 #   up mirror, down mirror  the second device's level, mute mirror silences it
 #   output next             switch the Windows default device
 #   reload                  read this file again
 # Join actions with ";" to do several at once.
 [hotkeys]
-"Ctrl+Alt+Up" = "up Game"
-"Ctrl+Alt+Down" = "down Game"
-"Ctrl+Alt+PageUp" = "up Discord"
-"Ctrl+Alt+PageDown" = "down Discord"
-"Ctrl+Alt+Left" = "down Game; up Discord"
-"Ctrl+Alt+Right" = "up Game; down Discord"
-"Ctrl+Alt+End" = "mute Discord"
-"Ctrl+Alt+Home" = "mute Game"
+"F7" = "down Everything"
+"F8" = "up Everything"
+"Shift+F7" = "down Discord"
+"Shift+F8" = "up Discord"
+"Ctrl+F7" = "mute Everything"
+"Ctrl+F8" = "mute Discord"
+"Ctrl+Alt+Left" = "down Everything; up Discord"
+"Ctrl+Alt+Right" = "up Everything; down Discord"
 "Ctrl+Alt+D" = "mirror"
 "Ctrl+Alt+O" = "output next"
 "Ctrl+Alt+R" = "reload"

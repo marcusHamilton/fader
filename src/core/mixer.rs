@@ -2,7 +2,7 @@
 //! level. Pure logic: the Windows side feeds it what's playing right now.
 
 use crate::core::config::{AppRule, Channel};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// One app making (or able to make) sound, as Windows reports it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -111,6 +111,35 @@ impl<'a> Matcher<'a> {
                     .iter()
                     .position(|c| c.apps.contains(&AppRule::Other))
             })
+    }
+}
+
+/// The level each channel was last set to by a hotkey, so that an app
+/// opened later joins its channel at that level instead of its own.
+/// `@focused` channels aren't remembered: each game keeps its own level.
+#[derive(Debug, Default)]
+pub struct ChannelLevels(HashMap<usize, (f32, bool)>);
+
+impl ChannelLevels {
+    pub fn remember(&mut self, channel: &Channel, index: usize, level: f32, muted: bool) {
+        if !channel.apps.contains(&AppRule::Focused) {
+            self.0.insert(index, (level, muted));
+        }
+    }
+
+    pub fn get(&self, index: usize) -> Option<(f32, bool)> {
+        self.0.get(&index).copied()
+    }
+
+    /// What a newly opened app in this channel should start at, if anything:
+    /// the last hotkey level, else the channel's `volume` setting.
+    pub fn start_level(&self, channel: &Channel, index: usize) -> Option<(f32, bool)> {
+        self.get(index)
+            .or(channel.volume.map(|v| (v as f32 / 100.0, false)))
+    }
+
+    pub fn clear(&mut self) {
+        self.0.clear();
     }
 }
 
@@ -253,6 +282,34 @@ mod tests {
             Matcher::new(&only_named).named_channel(&s(5, "chrome")),
             None
         );
+    }
+
+    #[test]
+    fn new_apps_join_at_the_channel_level() {
+        let ch = channels();
+        let mut levels = ChannelLevels::default();
+        assert_eq!(
+            levels.start_level(&ch[1], 1),
+            Some((0.6, false)),
+            "configured volume first"
+        );
+        assert_eq!(
+            levels.start_level(&ch[2], 2),
+            None,
+            "no setting, no hotkey yet: leave it alone"
+        );
+        levels.remember(&ch[1], 1, 0.35, false);
+        levels.remember(&ch[3], 3, 0.2, true);
+        assert_eq!(
+            levels.start_level(&ch[1], 1),
+            Some((0.35, false)),
+            "the hotkey level wins"
+        );
+        assert_eq!(levels.start_level(&ch[3], 3), Some((0.2, true)));
+        levels.remember(&ch[0], 0, 0.9, false);
+        assert_eq!(levels.get(0), None, "a focused game keeps its own level");
+        levels.clear();
+        assert_eq!(levels.get(1), None);
     }
 
     #[test]

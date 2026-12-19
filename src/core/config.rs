@@ -67,6 +67,8 @@ pub enum Target {
     Channel(usize),
     /// The second output's own level.
     Mirror,
+    /// The Windows master volume of the default device (moves every app, Discord too).
+    Master,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -200,11 +202,13 @@ impl Config {
                 errors.push("A channel has an empty name".into());
                 continue;
             }
-            if name.eq_ignore_ascii_case("mirror") {
-                errors.push(
-                    "\"mirror\" is kept for the second output, so a channel can't use that name"
-                        .into(),
-                );
+            if ["mirror", "master"]
+                .iter()
+                .any(|r| name.eq_ignore_ascii_case(r))
+            {
+                errors.push(format!(
+                    "\"{name}\" is a built-in name (mirror is the second output, master the Windows volume), so a channel can't use it"
+                ));
             }
             if channels
                 .iter()
@@ -341,9 +345,12 @@ impl Config {
 }
 
 fn parse_target(word: Option<&str>, channels: &[Channel]) -> Result<Target, String> {
-    let w = word.ok_or("needs a channel name, or mirror")?;
+    let w = word.ok_or("needs a channel name, mirror or master")?;
     if w.eq_ignore_ascii_case("mirror") {
         return Ok(Target::Mirror);
+    }
+    if w.eq_ignore_ascii_case("master") {
+        return Ok(Target::Master);
     }
     channels
         .iter()
@@ -400,8 +407,24 @@ mod tests {
     #[test]
     fn default_config_is_valid() {
         let c = Config::parse(DEFAULT_CONFIG).unwrap_or_else(|e| panic!("{e}"));
-        assert!(c.channel_index("game").is_some());
+        let everything = c.channel_index("everything").expect("Everything channel");
+        assert_eq!(
+            c.channels[everything].apps,
+            vec![AppRule::Other, AppRule::System]
+        );
         assert!(c.channel_index("Discord").is_some());
+        let f = |k: &str| {
+            c.bindings
+                .iter()
+                .find(|b| b.hotkey == Hotkey::parse(k).unwrap())
+                .map(|b| b.actions.clone())
+        };
+        assert_eq!(
+            f("F8"),
+            Some(vec![Action::Up(Target::Channel(everything))]),
+            "bare F keys move everything"
+        );
+        assert!(f("Shift+F8").is_some(), "Shift+F keys move Discord");
         assert!(!c.bindings.is_empty());
         assert!(
             !c.mirror.enabled,
@@ -464,6 +487,7 @@ mod tests {
             "Ctrl+Alt+S" = "down mirror"
             "Ctrl+Alt+O" = "output next"
             "Ctrl+Alt+R" = "reload"
+            "F12" = "mute master"
             "#,
         )
         .unwrap();
@@ -494,6 +518,7 @@ mod tests {
         assert_eq!(find("Ctrl+Alt+S"), vec![Action::Down(Target::Mirror)]);
         assert_eq!(find("Ctrl+Alt+O"), vec![Action::NextOutput]);
         assert_eq!(find("Ctrl+Alt+R"), vec![Action::Reload]);
+        assert_eq!(find("F12"), vec![Action::ToggleMute(Target::Master)]);
     }
 
     #[test]
@@ -544,6 +569,7 @@ mod tests {
                 .contains("loop")
         );
         assert!(Config::parse("[general]\nstepp = 5").is_err());
+        assert!(Config::parse("[[channel]]\nname = \"Master\"\napps = [\"x\"]").is_err());
     }
 
     #[test]

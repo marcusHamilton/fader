@@ -10,6 +10,7 @@ use std::ffi::c_void;
 use windows::core::{IUnknown, IUnknown_Vtbl, Interface, GUID, HRESULT, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Foundation::{CloseHandle, HWND};
+use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::{
     eConsole, eMultimedia, eRender, AudioSessionStateExpired, EDataFlow, ERole,
     IAudioSessionControl2, IAudioSessionManager2, IMMDevice, IMMDeviceEnumerator,
@@ -58,6 +59,32 @@ pub fn default_output_id(en: &IMMDeviceEnumerator) -> Option<String> {
         en.GetDefaultAudioEndpoint(eRender, eConsole)
             .ok()
             .map(|d| take_pwstr(d.GetId().unwrap_or(PWSTR::null())))
+    }
+}
+
+/// The Windows master volume of the default output: (level, muted).
+pub fn master(
+    en: &IMMDeviceEnumerator,
+) -> windows::core::Result<(IEndpointVolumeHandle, f32, bool)> {
+    unsafe {
+        let dev = en.GetDefaultAudioEndpoint(eRender, eConsole)?;
+        let v: IAudioEndpointVolume = dev.Activate(CLSCTX_ALL, None)?;
+        let level = v.GetMasterVolumeLevelScalar()?;
+        let muted = v.GetMute()?.as_bool();
+        Ok((IEndpointVolumeHandle(v), level, muted))
+    }
+}
+
+pub struct IEndpointVolumeHandle(IAudioEndpointVolume);
+
+impl IEndpointVolumeHandle {
+    pub fn set(&self, level: f32, muted: bool) {
+        unsafe {
+            let _ = self
+                .0
+                .SetMasterVolumeLevelScalar(level.clamp(0.0, 1.0), std::ptr::null::<GUID>());
+            let _ = self.0.SetMute(muted, std::ptr::null::<GUID>());
+        }
     }
 }
 
