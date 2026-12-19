@@ -32,7 +32,9 @@ impl Hotkey {
                 "\"{s}\" has an empty part; write keys like Ctrl+Alt+Up"
             )));
         }
-        let (key, mods) = parts.split_last().expect("split always yields one part");
+        let Some((key, mods)) = parts.split_last() else {
+            return Err(HotkeyError("A hotkey can't be empty".into()));
+        };
         let mut flags = 0;
         for m in mods {
             let bit = match m.to_ascii_lowercase().as_str() {

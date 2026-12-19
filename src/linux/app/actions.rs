@@ -97,12 +97,11 @@ impl App {
                 | Action::Down(Target::Channel(c))
                 | Action::ToggleMute(Target::Channel(c))
                 | Action::Set(Target::Channel(c), _) => {
-                    if cache.is_none() {
+                    let (list, focused) = cache.get_or_insert_with(|| {
                         let list = self.streams();
                         let focused = self.front_exe(&list);
-                        cache = Some((list, focused));
-                    }
-                    let (list, focused) = cache.as_ref().expect("filled above");
+                        (list, focused)
+                    });
                     self.channel_action(c, *action, list, focused.as_deref())
                 }
                 Action::Up(Target::Master)

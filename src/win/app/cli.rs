@@ -113,6 +113,7 @@ pub(super) fn cli(args: &[String]) -> i32 {
             // SAFETY: finds and posts to a window by class name; no pointers kept.
             match unsafe { FindWindowW(w!("FaderMain"), None) } {
                 Ok(h) => {
+                    // SAFETY: a window handle just found; the message carries no pointers.
                     let _ = unsafe { PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0)) };
                     println!("Fader is closing.");
                 }

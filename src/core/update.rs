@@ -234,6 +234,36 @@ pub fn follow(g: &Get, location: &str) -> Result<Get, String> {
     Ok(Get { url, headers })
 }
 
+/// What one HTTP GET got back, before any redirect is followed.
+pub struct Response {
+    pub status: u32,
+    pub body: Vec<u8>,
+    /// The Location header of a redirect.
+    pub location: Option<String>,
+}
+
+/// How many redirects one fetch follows before giving up.
+const MAX_REDIRECTS: usize = 5;
+
+/// Runs `get_once` and follows redirects through `follow`, so neither
+/// platform has its own redirect rules.
+pub fn fetch_following(
+    g: &Get,
+    get_once: impl Fn(&Get) -> Result<Response, String>,
+) -> Result<(u32, Vec<u8>), String> {
+    let mut g = g.clone();
+    for _ in 0..=MAX_REDIRECTS {
+        let response = get_once(&g)?;
+        match response.location {
+            Some(location) if (300..400).contains(&response.status) => {
+                g = follow(&g, &location)?;
+            }
+            _ => return Ok((response.status, response.body)),
+        }
+    }
+    Err("Too many redirects from GitHub.".into())
+}
+
 /// The most a release file may be; anything bigger isn't Fader.
 pub const MAX_DOWNLOAD: u64 = 64 * 1024 * 1024;
 
@@ -587,6 +617,60 @@ mod tests {
         std::fs::write(d.join("update-token"), "abc\nX-Evil: 1").unwrap();
         assert_eq!(read_token(&d), None, "nothing that could add a header");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn redirects_are_followed_and_the_token_stays_with_github() {
+        let g = Get {
+            url: "https://api.github.com/a".into(),
+            headers: vec![("Authorization".into(), "Bearer t".into())],
+        };
+        let seen = std::cell::RefCell::new(Vec::new());
+        let got = fetch_following(&g, |g| {
+            seen.borrow_mut().push((g.url.clone(), g.headers.len()));
+            Ok(match g.url.as_str() {
+                "https://api.github.com/a" => Response {
+                    status: 302,
+                    body: Vec::new(),
+                    location: Some("/b".into()),
+                },
+                "https://api.github.com/b" => Response {
+                    status: 302,
+                    body: Vec::new(),
+                    location: Some("https://files.example.com/c".into()),
+                },
+                _ => Response {
+                    status: 200,
+                    body: b"ok".to_vec(),
+                    location: None,
+                },
+            })
+        });
+        assert_eq!(got.unwrap(), (200, b"ok".to_vec()));
+        assert_eq!(
+            *seen.borrow(),
+            vec![
+                ("https://api.github.com/a".to_string(), 1),
+                ("https://api.github.com/b".to_string(), 1),
+                ("https://files.example.com/c".to_string(), 0),
+            ]
+        );
+    }
+
+    #[test]
+    fn endless_redirects_give_up() {
+        let g = Get {
+            url: "https://api.github.com/a".into(),
+            headers: Vec::new(),
+        };
+        let got = fetch_following(&g, |_| {
+            Ok(Response {
+                status: 301,
+                body: Vec::new(),
+                location: Some("/a".into()),
+            })
+        });
+        assert!(got.unwrap_err().contains("Too many redirects"));
     }
 
     #[test]

@@ -94,7 +94,9 @@ impl UiWindow {
             return;
         };
         let scale = self.window.scale_factor() as f32;
-        let pm = render(layout, fonts, scale);
+        let Some(pm) = render(layout, fonts, scale) else {
+            return;
+        };
         let phys = self.window.inner_size();
         let (Some(w), Some(h)) = (NonZeroU32::new(phys.width), NonZeroU32::new(phys.height)) else {
             return;

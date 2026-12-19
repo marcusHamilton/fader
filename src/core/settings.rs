@@ -39,7 +39,7 @@ impl SettingsFile {
         }
         let mut s = SettingsFile {
             path,
-            config: Config::parse("").expect("empty settings are valid"),
+            config: Config::default(),
             loaded_text: None,
         };
         let err = s.reload().err();

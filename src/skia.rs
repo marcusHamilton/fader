@@ -43,7 +43,10 @@ fn rrect(pb: &mut PathBuilder, r: Rect, radius: f32) {
     let rad = radius.min(r.w / 2.0).min(r.h / 2.0);
     let (x, y, w, h) = (r.x, r.y, r.w, r.h);
     if rad <= 0.0 {
-        pb.push_rect(tiny_skia::Rect::from_xywh(x, y, w, h).unwrap());
+        // A rectangle with no area draws nothing.
+        if let Some(rect) = tiny_skia::Rect::from_xywh(x, y, w, h) {
+            pb.push_rect(rect);
+        }
         return;
     }
     let k = 0.5523 * rad;
@@ -93,13 +96,18 @@ fn draw_text(
         Align::Right => r.right() - w,
         Align::Center => r.x + (r.w - w) / 2.0,
     };
-    let lm = font.horizontal_line_metrics(px).unwrap();
+    // A font without horizontal metrics can't be laid out on a line.
+    let Some(lm) = font.horizontal_line_metrics(px) else {
+        return;
+    };
     let baseline = r.center_y() * scale + (lm.ascent + lm.descent) / 2.0;
     let mut pen = x0 * scale;
     for ch in t.chars() {
         let (m, bmp) = font.rasterize(ch, px);
         if m.width > 0 && m.height > 0 {
-            let mut g = Pixmap::new(m.width as u32, m.height as u32).unwrap();
+            let Some(mut g) = Pixmap::new(m.width as u32, m.height as u32) else {
+                continue;
+            };
             for (i, cov) in bmp.iter().enumerate() {
                 let a = (*cov as u32 * color.a as u32 / 255) as u8;
                 let c = tiny_skia::ColorU8::from_rgba(color.r, color.g, color.b, a).premultiply();
@@ -275,9 +283,10 @@ fn icon(scale: f32, pm: &mut Pixmap, icon: Icon, cx: f32, cy: f32, size: f32, co
     stroke_path(scale, pm, pb, color, lw);
 }
 
-/// Draws a layout at `scale` pixels per DIP.
-pub fn render(l: &Layout, fonts: &Fonts, scale: f32) -> Pixmap {
-    let mut pm = Pixmap::new((l.width * scale) as u32, (l.height * scale) as u32).unwrap();
+/// Draws a layout at `scale` pixels per DIP. `None` when the layout has no
+/// area to draw on.
+pub fn render(l: &Layout, fonts: &Fonts, scale: f32) -> Option<Pixmap> {
+    let mut pm = Pixmap::new((l.width * scale) as u32, (l.height * scale) as u32)?;
     for p in &l.prims {
         match p {
             Prim::Rect {
@@ -351,15 +360,17 @@ pub fn render(l: &Layout, fonts: &Fonts, scale: f32) -> Pixmap {
             } => icon(scale, &mut pm, *i, *cx, *cy, *size, *color),
             Prim::Caret { x, y, h, color } => {
                 let mut pb = PathBuilder::new();
-                pb.push_rect(
+                let Some(rect) =
                     tiny_skia::Rect::from_xywh(x * scale, y * scale, 1.5 * scale, h * scale)
-                        .unwrap(),
-                );
+                else {
+                    continue;
+                };
+                pb.push_rect(rect);
                 fill_path(&mut pm, pb, *color);
             }
         }
     }
-    pm
+    Some(pm)
 }
 
 impl Fonts {

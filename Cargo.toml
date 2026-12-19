@@ -76,3 +76,13 @@ x11rb = "0.13"
 # Only the PNG preview example saves images.
 [target.'cfg(not(windows))'.dev-dependencies]
 tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd", "png-format"] }
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "warn"
+unwrap_used = "warn"
+expect_used = "warn"
+dbg_macro = "warn"
+todo = "warn"

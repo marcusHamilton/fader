@@ -18,18 +18,14 @@ impl App {
         if let Some(f) = &mut self.flyout {
             f.show(screen);
         }
-        unsafe {
-            SetTimer(Some(self.hwnd), FLYOUT_TIMER, 500, None);
-        }
+        self.start_timer(FLYOUT_TIMER, FLYOUT_MS);
     }
 
     /// Keeps the open window in step with what's playing.
     pub(super) fn flyout_tick(&mut self) {
         let visible = self.flyout.as_ref().is_some_and(|f| f.visible());
         if !visible {
-            unsafe {
-                let _ = KillTimer(Some(self.hwnd), FLYOUT_TIMER);
-            }
+            self.stop_timer(FLYOUT_TIMER);
             return;
         }
         let busy = self
@@ -55,7 +51,7 @@ impl App {
     pub(super) fn playing(list: &[LiveSession]) -> Vec<Playing> {
         list.iter()
             .map(|s| {
-                let (level, muted) = get_level(s);
+                let (level, muted) = s.level();
                 Playing {
                     info: s.info.clone(),
                     level,
@@ -178,7 +174,7 @@ impl App {
                 let muted = self.levels.get(c).map(|l| l.1).unwrap_or(false);
                 if let Some((_, hits)) = &self.drag_sessions {
                     for s in hits {
-                        set_level(s, v);
+                        s.set_level(v);
                     }
                 }
                 if let Some(ch) = self.settings.config.channels.get(c).cloned() {

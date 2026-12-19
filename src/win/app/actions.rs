@@ -15,6 +15,7 @@ impl App {
             if !repeats {
                 mods |= MOD_NOREPEAT;
             }
+            // SAFETY: Fader's own live window and plain values.
             if unsafe { RegisterHotKey(Some(self.hwnd), id, mods, b.hotkey.vk) }.is_ok() {
                 self.hotkeys.push(id);
             } else {
@@ -41,6 +42,7 @@ impl App {
 
     pub(super) fn unregister_hotkeys(&mut self) {
         for id in self.hotkeys.drain(..) {
+            // SAFETY: an id this window registered, on the same window.
             unsafe {
                 let _ = UnregisterHotKey(Some(self.hwnd), id);
             }
@@ -66,12 +68,11 @@ impl App {
                 | Action::ToggleMute(Target::Channel(c))
                 | Action::Set(Target::Channel(c), _) => {
                     // Read what's playing once per key press.
-                    if sessions.is_none() {
+                    let (list, focused) = sessions.get_or_insert_with(|| {
                         let list = audio::sessions(&self.en, &mut self.names);
                         let focused = self.front_exe(&list);
-                        sessions = Some((list, focused));
-                    }
-                    let (list, focused) = sessions.as_ref().expect("filled above");
+                        (list, focused)
+                    });
                     rows.push(self.channel_action(c, *action, list, focused.as_deref()));
                 }
                 Action::Up(Target::Master)
@@ -152,9 +153,9 @@ impl App {
         };
         // Every app in the group lands on the same level and mute.
         for &i in &plan.hits {
-            set_level(&list[i], plan.level);
+            list[i].set_level(plan.level);
             if playing[i].muted != plan.mute {
-                set_mute(&list[i], plan.mute);
+                list[i].set_mute(plan.mute);
             }
         }
         if let Some(channel) = config.channels.get(c).cloned() {

@@ -2,7 +2,9 @@
 pub mod app;
 pub mod audio;
 pub mod flyout;
+pub mod gdi;
 pub mod mirror;
+pub mod registry;
 pub mod ui;
 pub mod update;
 pub mod util;

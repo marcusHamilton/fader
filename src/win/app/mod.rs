@@ -11,9 +11,7 @@ use crate::core::screens::{self, apply_action, level_text, Playing};
 use crate::core::settings::SettingsFile;
 use crate::core::update;
 use crate::core::view::{pretty_app, MirrorView, Notice, Screen, Slot};
-use crate::win::audio::{
-    self, foreground_exe, get_level, set_level, set_mute, LiveSession, NameCache, PerAppRouting,
-};
+use crate::win::audio::{self, foreground_exe, LiveSession, NameCache, PerAppRouting};
 use crate::win::flyout::{Flyout, Page, UiCmd};
 use crate::win::mirror::{self, Mirror};
 use crate::win::ui::{self, MenuItem, Osd, OsdRow, Tray, WM_TRAY};
@@ -23,17 +21,10 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use windows::core::w;
-use windows::Win32::Foundation::{
-    CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, WPARAM,
-};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Media::Audio::IMMDeviceEnumerator;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
-use windows::Win32::System::Registry::{
-    RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY,
-    HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_SZ,
-};
-use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
@@ -50,6 +41,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 mod actions;
 mod cli;
+mod instance;
 mod menus;
 mod outputs;
 mod startup;
@@ -77,6 +69,8 @@ static UPDATE_DONE: std::sync::Mutex<Vec<UpdateDone>> = std::sync::Mutex::new(Ve
 const POLL_TIMER: usize = 1;
 const FLYOUT_TIMER: usize = 2;
 const POLL_MS: u32 = 1500;
+/// How often the open window catches up with what's playing.
+const FLYOUT_MS: u32 = 500;
 
 const CMD_MIRROR: u32 = 1000;
 const CMD_EDIT: u32 = 1001;
@@ -191,44 +185,24 @@ pub fn run(args: Vec<String>) -> i32 {
     if !args.is_empty() && !updated {
         return cli(&args);
     }
+    // SAFETY: takes a constant; must come before any window is made.
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        if updated {
-            // Started by an update: wait for the old copy to exit first.
-            for _ in 0..50 {
-                match CreateMutexW(None, false, w!("Local\\FaderAudioMixer")) {
-                    Ok(h) => {
-                        let busy = GetLastError() == ERROR_ALREADY_EXISTS;
-                        let _ = CloseHandle(h);
-                        if !busy {
-                            break;
-                        }
-                    }
-                    Err(_) => break,
-                }
-                std::thread::sleep(std::time::Duration::from_millis(200));
-            }
-        }
-        let _mutex = CreateMutexW(None, true, w!("Local\\FaderAudioMixer"));
-        if GetLastError() == ERROR_ALREADY_EXISTS {
-            // Already running: open its window, as the Start menu shortcut expects.
-            if let Ok(h) = FindWindowW(w!("FaderMain"), None) {
-                let _ = PostMessageW(Some(h), WM_OPEN_WINDOW, WPARAM(0), LPARAM(0));
-            }
-            return 0;
-        }
+    }
+    if updated {
+        instance::wait_for_old_copy();
+    }
+    let Some(_only_copy) = instance::claim() else {
+        instance::open_running_copy();
+        return 0;
+    };
+    // SAFETY: takes no pointers; this thread runs Fader's windows and stays
+    // in the apartment for the life of the process.
+    unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     }
-    // Tidy up after an update: the old exe it set aside, and the version
-    // shown in Settings > Apps.
-    win_update::clean_up_old();
-    if updated {
-        win_update::note_version(env!("CARGO_PKG_VERSION"));
-        log(format!("Updated to {}", update::version_text()));
-    }
-
+    finish_update(updated);
     let (settings, config_err) = SettingsFile::open(config_path());
-
     let en = match audio::enumerator() {
         Ok(e) => e,
         Err(e) => {
@@ -236,18 +210,56 @@ pub fn run(args: Vec<String>) -> i32 {
             return 1;
         }
     };
+    let hwnd = match create_main_window() {
+        Ok(hwnd) => hwnd,
+        Err(e) => {
+            log(format!("Couldn't create the main window: {e}"));
+            return 1;
+        }
+    };
+    let mut app = App::new(hwnd, settings, en);
+    app.start(config_err);
+    APP.with(|a| *a.borrow_mut() = Some(app));
+    forward_flyout_messages();
+    run_message_loop(hwnd);
+    if let Some(app) = APP.with(|a| a.borrow_mut().take()) {
+        app.shut_down();
+    }
+    log("Fader stopped");
+    0
+}
 
-    let hwnd = unsafe {
-        let class = w!("FaderMain");
-        let wc = WNDCLASSW {
-            style: CS_DBLCLKS,
-            lpfnWndProc: Some(wndproc),
-            hInstance: ui::instance(),
-            lpszClassName: class,
-            ..Default::default()
-        };
+/// Ends the message loop, and so Fader, once the current message is done.
+fn quit() {
+    // SAFETY: takes an exit code; only affects this thread's message loop.
+    unsafe { PostQuitMessage(0) };
+}
+
+/// Tidies up after an update: the old exe it set aside, and the version
+/// shown in Settings > Apps.
+fn finish_update(updated: bool) {
+    win_update::clean_up_old();
+    if updated {
+        win_update::note_version(env!("CARGO_PKG_VERSION"));
+        log(format!("Updated to {}", update::version_text()));
+    }
+}
+
+/// The hidden window hotkeys, tray clicks and timers arrive at.
+fn create_main_window() -> windows::core::Result<HWND> {
+    let class = w!("FaderMain");
+    let wc = WNDCLASSW {
+        style: CS_DBLCLKS,
+        lpfnWndProc: Some(wndproc),
+        hInstance: ui::instance(),
+        lpszClassName: class,
+        ..Default::default()
+    };
+    // SAFETY: `wc` names a static class string and a window procedure that
+    // lives for the whole program; all window strings are static too.
+    unsafe {
         RegisterClassW(&wc);
-        match CreateWindowExW(
+        CreateWindowExW(
             WINDOW_EX_STYLE(0),
             class,
             w!("Fader"),
@@ -260,62 +272,12 @@ pub fn run(args: Vec<String>) -> i32 {
             None,
             Some(ui::instance()),
             None,
-        ) {
-            Ok(h) => h,
-            Err(e) => {
-                log(format!("Couldn't create the main window: {e}"));
-                return 1;
-            }
-        }
-    };
+        )
+    }
+}
 
-    let tray = Tray::new(hwnd, ui::make_icon());
-    let mirror_level = settings.config.mirror.volume;
-    let mut app = App {
-        hwnd,
-        settings,
-        en,
-        names: NameCache::default(),
-        seen: HashSet::new(),
-        levels: ChannelLevels::default(),
-        routing: None,
-        routed: HashMap::new(),
-        routing_failed: false,
-        ever_routed: outputs::load_ever_routed(),
-        front: None,
-        settings_notice: None,
-        mirror: None,
-        mirror_level,
-        mirror_muted: false,
-        hotkeys: Vec::new(),
-        tray,
-        osd: Osd::new(),
-        tip: String::new(),
-        flyout: None,
-        drag_sessions: None,
-        updater: update::Updater::default(),
-        taskbar_created: unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
-    };
-    log(format!(
-        "Fader {} started, settings in {}",
-        env!("CARGO_PKG_VERSION"),
-        app.settings.path.display()
-    ));
-    app.register_hotkeys();
-    if config_err.is_none() {
-        app.sync_startup();
-    }
-    if app.settings.config.mirror.enabled {
-        app.start_mirror(false);
-    }
-    app.poll();
-    app.update_tip();
-    if let Some(e) = config_err {
-        app.tray
-            .notify("Fader settings have a problem", &first_lines(&e), true);
-        log(format!("Settings problem: {e}"));
-    }
-    APP.with(|a| *a.borrow_mut() = Some(app));
+/// Sends the mixer window's messages to the app.
+fn forward_flyout_messages() {
     crate::win::flyout::HANDLER.with(|h| {
         *h.borrow_mut() = Some(Box::new(|_hwnd, msg, wp, lp| {
             let mut out = None;
@@ -323,26 +285,97 @@ pub fn run(args: Vec<String>) -> i32 {
             out
         }))
     });
+}
 
+/// Handles messages until the main window closes.
+fn run_message_loop(hwnd: HWND) {
+    let mut msg = MSG::default();
+    // SAFETY: `hwnd` is the live main window; `msg` is a writable local
+    // that GetMessageW fills before each dispatch.
     unsafe {
         SetTimer(Some(hwnd), POLL_TIMER, POLL_MS, None);
-        let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
     }
+}
 
-    if let Some(mut app) = APP.with(|a| a.borrow_mut().take()) {
-        app.unregister_hotkeys();
-        app.flyout = None;
-        if let Some(m) = app.mirror.take() {
-            m.stop();
+impl App {
+    fn new(hwnd: HWND, settings: SettingsFile, en: IMMDeviceEnumerator) -> App {
+        let mirror_level = settings.config.mirror.volume;
+        App {
+            hwnd,
+            settings,
+            en,
+            names: NameCache::default(),
+            seen: HashSet::new(),
+            levels: ChannelLevels::default(),
+            routing: None,
+            routed: HashMap::new(),
+            routing_failed: false,
+            ever_routed: outputs::load_ever_routed(),
+            front: None,
+            settings_notice: None,
+            mirror: None,
+            mirror_level,
+            mirror_muted: false,
+            hotkeys: Vec::new(),
+            tray: Tray::new(hwnd, ui::make_icon()),
+            osd: Osd::new(),
+            tip: String::new(),
+            flyout: None,
+            drag_sessions: None,
+            updater: update::Updater::default(),
+            // SAFETY: a static name; returns a message number.
+            taskbar_created: unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
         }
-        app.tray.remove();
     }
-    log("Fader stopped");
-    0
+
+    /// Hotkeys, start-at-login, dual output and a first look at what's playing.
+    fn start(&mut self, config_err: Option<String>) {
+        log(format!(
+            "Fader {} started, settings in {}",
+            env!("CARGO_PKG_VERSION"),
+            self.settings.path.display()
+        ));
+        self.register_hotkeys();
+        if config_err.is_none() {
+            self.sync_startup();
+        }
+        if self.settings.config.mirror.enabled {
+            self.start_mirror(false);
+        }
+        self.poll();
+        self.update_tip();
+        if let Some(e) = config_err {
+            self.tray
+                .notify("Fader settings have a problem", &first_lines(&e), true);
+            log(format!("Settings problem: {e}"));
+        }
+    }
+
+    /// Runs `id` on the main window every `ms` until stopped.
+    fn start_timer(&self, id: usize, ms: u32) {
+        // SAFETY: Fader's own live window and plain values.
+        unsafe { SetTimer(Some(self.hwnd), id, ms, None) };
+    }
+
+    fn stop_timer(&self, id: usize) {
+        // SAFETY: Fader's own live window and plain values.
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), id);
+        }
+    }
+
+    fn shut_down(mut self) {
+        self.unregister_hotkeys();
+        self.flyout = None;
+        if let Some(mirror) = self.mirror.take() {
+            mirror.stop();
+        }
+        self.tray.remove();
+    }
 }
 
 fn first_lines(s: &str) -> String {
@@ -400,7 +433,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             LRESULT(0)
         }
         WM_DESTROY => {
-            PostQuitMessage(0);
+            quit();
             LRESULT(0)
         }
         _ => {
@@ -414,7 +447,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             if handled {
                 LRESULT(0)
             } else {
-                DefWindowProcW(hwnd, msg, wp, lp)
+                // SAFETY: passing Windows' own arguments straight back.
+                unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
             }
         }
     }
@@ -435,8 +469,8 @@ impl App {
                 if let Some(c) = m.named_channel(&s.info) {
                     let channel = &self.settings.config.channels[c];
                     if let Some((level, muted)) = self.levels.start_level(channel, c) {
-                        set_level(s, level);
-                        set_mute(s, muted);
+                        s.set_level(level);
+                        s.set_mute(muted);
                         log(format!(
                             "{} started; joined {} at {}%{}",
                             s.info.exe,

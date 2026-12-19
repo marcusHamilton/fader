@@ -17,8 +17,16 @@ use fader::skia::{render, Fonts};
 
 #[cfg(not(windows))]
 fn save(l: &Layout, fonts: &Fonts, path: &str) {
-    render(l, fonts, 2.0).save_png(path).unwrap();
-    println!("{path}");
+    let saved = render(l, fonts, 2.0)
+        .ok_or_else(|| "the layout has no area".to_string())
+        .and_then(|pm| pm.save_png(path).map_err(|e| e.to_string()));
+    match saved {
+        Ok(()) => println!("{path}"),
+        Err(e) => {
+            eprintln!("{path}: {e}");
+            std::process::exit(1);
+        }
+    }
 }
 
 #[cfg(not(windows))]
@@ -28,8 +36,14 @@ fn main() {
         eprintln!("usage: preview <regular font> <semibold font> <out dir>");
         std::process::exit(2);
     };
-    let fonts = Fonts::from_files(regular, bold).unwrap();
-    std::fs::create_dir_all(out).unwrap();
+    let fonts = Fonts::from_files(regular, bold).unwrap_or_else(|e| {
+        eprintln!("Couldn't load the fonts: {e}");
+        std::process::exit(1);
+    });
+    if let Err(e) = std::fs::create_dir_all(out) {
+        eprintln!("Couldn't make {out}: {e}");
+        std::process::exit(1);
+    }
 
     let mixer = |mirror_on: bool| {
         Screen::Mixer(MixerView {

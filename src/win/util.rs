@@ -20,9 +20,13 @@ pub fn take_pwstr(p: PWSTR) -> String {
     if p.is_null() {
         return String::new();
     }
-    let s = unsafe { p.to_string() }.unwrap_or_default();
-    unsafe { CoTaskMemFree(Some(p.0 as *const _)) };
-    s
+    // SAFETY: Windows handed over a NUL-terminated string allocated with the
+    // COM allocator; it's read once and freed once, here.
+    unsafe {
+        let s = p.to_string().unwrap_or_default();
+        CoTaskMemFree(Some(p.0.cast_const().cast()));
+        s
+    }
 }
 
 /// `%APPDATA%\Fader`, made if missing.

@@ -53,6 +53,32 @@ pub enum AppRule {
     System,
 }
 
+/// The settings of an empty file: no groups, keys or routes, and every
+/// other setting at its default. `Config::parse("")` gives the same.
+impl Default for Config {
+    fn default() -> Self {
+        Config {
+            step: default_step(),
+            osd: true,
+            start_at_login: false,
+            channels: Vec::new(),
+            mirror: MirrorConfig {
+                enabled: false,
+                from: default_from(),
+                to: String::new(),
+                volume: 100,
+            },
+            routes: Vec::new(),
+            outputs: Vec::new(),
+            bindings: Vec::new(),
+            updates: UpdateConfig {
+                auto: true,
+                repo: String::new(),
+            },
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct MirrorConfig {
     pub enabled: bool,
@@ -473,6 +499,11 @@ pub fn parse_actions(text: &str, channels: &[Channel]) -> Result<Vec<Action>, St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_empty_file_gives_the_default_settings() {
+        assert_eq!(Config::parse("").unwrap(), Config::default());
+    }
 
     #[test]
     fn default_config_is_valid() {

@@ -18,7 +18,7 @@ impl App {
                 .find(|s| m.channel_matches(i, &s.info, focused.as_deref()));
             let value = match hit {
                 Some(s) => {
-                    let (lvl, muted) = get_level(s);
+                    let (lvl, muted) = s.level();
                     if muted {
                         "muted".into()
                     } else {
@@ -112,7 +112,7 @@ impl App {
                 self.edit(Edit::SetStartAtLogin(on));
             }
             CMD_LOG => open_with("explorer.exe", &data_dir().display().to_string()),
-            CMD_QUIT => unsafe { PostQuitMessage(0) },
+            CMD_QUIT => quit(),
             id if id >= CMD_DEVICE => {
                 if let Some(d) = devs.get((id - CMD_DEVICE) as usize).cloned() {
                     self.set_output(&d);
@@ -212,6 +212,8 @@ impl App {
 pub(super) fn open_with(program: &str, arg: &str) {
     let p = wide(program);
     let a = wide(&format!("\"{arg}\""));
+    // SAFETY: NUL-terminated wide strings alive for the call; Windows starts
+    // the program and keeps no pointers.
     unsafe {
         ShellExecuteW(
             None,

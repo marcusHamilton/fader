@@ -1,28 +1,60 @@
 //! Fetching and installing updates on Windows: WinHTTP (built into Windows,
 //! uses the system's proxy settings) and swapping the exe in place.
 
-use crate::core::update::Get;
+use crate::core::update::{self, Get, Response, MAX_DOWNLOAD};
+use crate::win::registry::Key;
 use crate::win::util::wide;
 use std::ffi::c_void;
-use std::path::PathBuf;
-use windows::Win32::Networking::WinHttp::*;
+use std::path::{Path, PathBuf};
+use windows::core::{w, PCWSTR};
+use windows::Win32::Networking::WinHttp::{
+    WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable,
+    WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
+    WinHttpSetOption, WinHttpSetTimeouts, INTERNET_DEFAULT_HTTPS_PORT,
+    WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_OPTION_REDIRECT_POLICY,
+    WINHTTP_OPTION_REDIRECT_POLICY_NEVER, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_LOCATION,
+    WINHTTP_QUERY_STATUS_CODE,
+};
+use windows::Win32::System::Registry::{KEY_QUERY_VALUE, KEY_SET_VALUE};
 
-struct Handle(*mut c_void);
-impl Drop for Handle {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            unsafe {
-                let _ = WinHttpCloseHandle(self.0);
-            }
-        }
-    }
+/// Timeouts in ms: name lookup, connect, send, and each receive.
+const TIMEOUTS_MS: (i32, i32, i32, i32) = (10_000, 10_000, 30_000, 60_000);
+/// Room for a redirect's Location header, in UTF-16 units.
+const LOCATION_ROOM: usize = 4096;
+const UNINSTALL_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Fader");
+
+/// One GET, following redirects through `core::update::follow` so the token
+/// is only ever sent to GitHub's API, never to the file host it redirects to.
+pub fn fetch(g: &Get) -> Result<(u32, Vec<u8>), String> {
+    update::fetch_following(g, get_once)
 }
 
-fn last_error(what: &str) -> String {
-    format!(
-        "Couldn't reach GitHub ({what}: {})",
-        windows::core::Error::from_win32().message()
-    )
+fn get_once(g: &Get) -> Result<Response, String> {
+    let (host, path) = split_https(&g.url)?;
+    let session = Handle::session()?;
+    let connection = session.connect(&host)?;
+    let request = connection.get(&path)?;
+    request.send(&g.headers)?;
+    let status = request.status()?;
+    let location = if is_redirect(status) {
+        Some(request.location()?)
+    } else {
+        None
+    };
+    let body = if location.is_some() {
+        Vec::new()
+    } else {
+        request.body()?
+    };
+    Ok(Response {
+        status,
+        body,
+        location,
+    })
+}
+
+fn is_redirect(status: u32) -> bool {
+    matches!(status, 301 | 302 | 303 | 307 | 308)
 }
 
 /// Splits `https://host/path` into its host and path. Only HTTPS is fetched.
@@ -40,143 +72,190 @@ fn split_https(url: &str) -> Result<(String, String), String> {
     Ok((host.to_string(), path.to_string()))
 }
 
-/// One GET, following redirects itself so the token is only ever sent to the
-/// host it was meant for (GitHub's API), never to the file host it redirects to.
-pub fn fetch(g: &Get) -> Result<(u32, Vec<u8>), String> {
-    let first_host = split_https(&g.url)?.0;
-    let mut url = g.url.clone();
-    for _ in 0..5 {
-        let (host, path) = split_https(&url)?;
-        let headers: Vec<(String, String)> = g
-            .headers
-            .iter()
-            .filter(|(k, _)| host == first_host || !k.eq_ignore_ascii_case("Authorization"))
-            .cloned()
-            .collect();
-        match get_once(&host, &path, &headers)? {
-            Step::Done(status, body) => return Ok((status, body)),
-            Step::Redirect(to) => {
-                url = if to.starts_with('/') {
-                    format!("https://{host}{to}")
-                } else {
-                    to
-                }
-            }
+fn last_error(what: &str) -> String {
+    format!(
+        "Couldn't reach GitHub ({what}: {})",
+        windows::core::Error::from_win32().message()
+    )
+}
+
+/// A WinHTTP session, connection or request, closed on drop. Each one is
+/// made from the one before and dropped before it, as WinHTTP requires.
+struct Handle(*mut c_void);
+
+impl Handle {
+    fn checked(raw: *mut c_void, what: &str) -> Result<Handle, String> {
+        if raw.is_null() {
+            Err(last_error(what))
+        } else {
+            Ok(Handle(raw))
         }
     }
-    Err("Too many redirects from GitHub.".into())
-}
 
-enum Step {
-    Done(u32, Vec<u8>),
-    Redirect(String),
-}
+    fn session() -> Result<Handle, String> {
+        // SAFETY: static strings and plain values; the new handle is owned.
+        let raw = unsafe {
+            WinHttpOpen(
+                w!("Fader-updater"),
+                WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                PCWSTR::null(),
+                PCWSTR::null(),
+                0,
+            )
+        };
+        let session = Handle::checked(raw, "open")?;
+        let (resolve, connect, send, receive) = TIMEOUTS_MS;
+        // SAFETY: a live session handle and plain values.
+        unsafe {
+            let _ = WinHttpSetTimeouts(session.0, resolve, connect, send, receive);
+        }
+        Ok(session)
+    }
 
-fn get_once(host: &str, path: &str, headers: &[(String, String)]) -> Result<Step, String> {
-    unsafe {
-        let session = Handle(WinHttpOpen(
-            windows::core::w!("Fader-updater"),
-            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-            windows::core::PCWSTR::null(),
-            windows::core::PCWSTR::null(),
-            0,
-        ));
-        if session.0.is_null() {
-            return Err(last_error("open"));
-        }
-        let _ = WinHttpSetTimeouts(session.0, 10_000, 10_000, 30_000, 60_000);
-        let host_w = wide(host);
-        let connect = Handle(WinHttpConnect(
-            session.0,
-            windows::core::PCWSTR(host_w.as_ptr()),
-            INTERNET_DEFAULT_HTTPS_PORT,
-            0,
-        ));
-        if connect.0.is_null() {
-            return Err(last_error("connect"));
-        }
-        let path_w = wide(path);
-        let request = Handle(WinHttpOpenRequest(
-            connect.0,
-            windows::core::w!("GET"),
-            windows::core::PCWSTR(path_w.as_ptr()),
-            windows::core::PCWSTR::null(),
-            windows::core::PCWSTR::null(),
-            std::ptr::null(),
-            WINHTTP_FLAG_SECURE,
-        ));
-        if request.0.is_null() {
-            return Err(last_error("request"));
-        }
+    fn connect(&self, host: &str) -> Result<Handle, String> {
+        let host = wide(host);
+        // SAFETY: a live session and a NUL-terminated host alive for the call.
+        let raw = unsafe {
+            WinHttpConnect(
+                self.0,
+                PCWSTR(host.as_ptr()),
+                INTERNET_DEFAULT_HTTPS_PORT,
+                0,
+            )
+        };
+        Handle::checked(raw, "connect")
+    }
+
+    /// An HTTPS GET for `path` that never follows redirects by itself.
+    fn get(&self, path: &str) -> Result<Handle, String> {
+        let path = wide(path);
+        // SAFETY: a live connection and NUL-terminated strings alive for the
+        // call; null accept types mean "anything".
+        let raw = unsafe {
+            WinHttpOpenRequest(
+                self.0,
+                w!("GET"),
+                PCWSTR(path.as_ptr()),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                std::ptr::null(),
+                WINHTTP_FLAG_SECURE,
+            )
+        };
+        let request = Handle::checked(raw, "request")?;
         let never = WINHTTP_OPTION_REDIRECT_POLICY_NEVER.to_ne_bytes();
-        let _ = WinHttpSetOption(
-            Some(request.0),
-            WINHTTP_OPTION_REDIRECT_POLICY,
-            Some(&never),
-        );
-        let header_text: String = headers
+        // SAFETY: a live request and a local option value of the right size.
+        unsafe {
+            let _ = WinHttpSetOption(
+                Some(request.0),
+                WINHTTP_OPTION_REDIRECT_POLICY,
+                Some(&never),
+            );
+        }
+        Ok(request)
+    }
+
+    fn send(&self, headers: &[(String, String)]) -> Result<(), String> {
+        let text: String = headers
             .iter()
             .map(|(k, v)| format!("{k}: {v}\r\n"))
             .collect();
-        let header_w: Vec<u16> = header_text.encode_utf16().collect();
-        WinHttpSendRequest(request.0, Some(&header_w), None, 0, 0, 0)
-            .map_err(|e| format!("Couldn't reach GitHub: {}", e.message()))?;
-        WinHttpReceiveResponse(request.0, std::ptr::null_mut())
-            .map_err(|e| format!("No answer from GitHub: {}", e.message()))?;
+        let units: Vec<u16> = text.encode_utf16().collect();
+        // SAFETY: a live request; the header slice carries its own length and
+        // lives through the call (WinHTTP copies it).
+        unsafe {
+            WinHttpSendRequest(self.0, Some(&units), None, 0, 0, 0)
+                .map_err(|e| format!("Couldn't reach GitHub: {}", e.message()))?;
+            WinHttpReceiveResponse(self.0, std::ptr::null_mut())
+                .map_err(|e| format!("No answer from GitHub: {}", e.message()))
+        }
+    }
 
+    fn status(&self) -> Result<u32, String> {
         let mut status = 0u32;
-        let mut len = 4u32;
-        WinHttpQueryHeaders(
-            request.0,
-            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-            windows::core::PCWSTR::null(),
-            Some(&mut status as *mut u32 as *mut c_void),
-            &mut len,
-            std::ptr::null_mut(),
-        )
-        .map_err(|e| e.message())?;
-
-        if matches!(status, 301 | 302 | 303 | 307 | 308) {
-            let mut buf = vec![0u16; 4096];
-            let mut len = (buf.len() * 2) as u32;
+        let mut len = std::mem::size_of::<u32>() as u32;
+        // SAFETY: `status` is a writable u32 and `len` says so.
+        unsafe {
             WinHttpQueryHeaders(
-                request.0,
-                WINHTTP_QUERY_LOCATION,
-                windows::core::PCWSTR::null(),
-                Some(buf.as_mut_ptr() as *mut c_void),
+                self.0,
+                WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                PCWSTR::null(),
+                Some((&mut status as *mut u32).cast()),
                 &mut len,
                 std::ptr::null_mut(),
             )
-            .map_err(|e| e.message())?;
-            let to = String::from_utf16_lossy(&buf[..(len / 2) as usize]);
-            return Ok(Step::Redirect(to));
         }
+        .map_err(|e| e.message())?;
+        Ok(status)
+    }
 
+    fn location(&self) -> Result<String, String> {
+        let mut units = vec![0u16; LOCATION_ROOM];
+        let mut bytes = (units.len() * 2) as u32;
+        // SAFETY: `units` is writable for `bytes` bytes and WinHTTP writes no
+        // more, reporting how many it wrote.
+        unsafe {
+            WinHttpQueryHeaders(
+                self.0,
+                WINHTTP_QUERY_LOCATION,
+                PCWSTR::null(),
+                Some(units.as_mut_ptr().cast()),
+                &mut bytes,
+                std::ptr::null_mut(),
+            )
+        }
+        .map_err(|e| e.message())?;
+        let len = (bytes as usize / 2).min(units.len());
+        Ok(String::from_utf16_lossy(&units[..len]))
+    }
+
+    /// The whole response body, refusing anything over MAX_DOWNLOAD.
+    fn body(&self) -> Result<Vec<u8>, String> {
         let mut body = Vec::new();
         loop {
-            let mut avail = 0u32;
-            WinHttpQueryDataAvailable(request.0, &mut avail)
+            let mut waiting = 0u32;
+            // SAFETY: a live request and a writable local.
+            unsafe { WinHttpQueryDataAvailable(self.0, &mut waiting) }
                 .map_err(|e| format!("The download stopped: {}", e.message()))?;
-            if avail == 0 {
-                break;
+            if waiting == 0 {
+                return Ok(body);
             }
-            if body.len() + avail as usize > 64 * 1024 * 1024 {
+            if (body.len() + waiting as usize) as u64 > MAX_DOWNLOAD {
                 return Err("The download was far bigger than expected.".into());
             }
             let start = body.len();
-            body.resize(start + avail as usize, 0);
+            body.resize(start + waiting as usize, 0);
             let mut read = 0u32;
-            WinHttpReadData(
-                request.0,
-                body[start..].as_mut_ptr() as *mut c_void,
-                avail,
-                &mut read,
-            )
+            // SAFETY: `body[start..]` has exactly `waiting` writable bytes and
+            // WinHTTP reads no more than that, reporting how many it read.
+            unsafe {
+                WinHttpReadData(
+                    self.0,
+                    body[start..].as_mut_ptr().cast(),
+                    waiting,
+                    &mut read,
+                )
+            }
             .map_err(|e| format!("The download stopped: {}", e.message()))?;
             body.truncate(start + read as usize);
         }
-        Ok(Step::Done(status, body))
     }
+}
+
+impl Drop for Handle {
+    fn drop(&mut self) {
+        // SAFETY: a handle WinHTTP gave this value, closed once.
+        unsafe {
+            let _ = WinHttpCloseHandle(self.0);
+        }
+    }
+}
+
+fn exe_dir() -> Option<PathBuf> {
+    std::env::current_exe()
+        .ok()?
+        .parent()
+        .map(Path::to_path_buf)
 }
 
 /// Puts the new exe in place. Windows lets a running exe be renamed but not
@@ -203,69 +282,25 @@ pub fn install(bytes: &[u8]) -> Result<PathBuf, String> {
 
 /// Removes the copy an update set aside.
 pub fn clean_up_old() {
-    if let Some(dir) = std::env::current_exe()
-        .ok()
-        .and_then(|e| e.parent().map(|d| d.to_path_buf()))
-    {
+    if let Some(dir) = exe_dir() {
         let _ = std::fs::remove_file(dir.join("fader.old.exe"));
     }
 }
 
 /// Keeps the Settings > Apps entry's version right for an installed copy.
+/// A portable copy elsewhere leaves the installed one's entry alone.
 pub fn note_version(version: &str) {
-    use windows::Win32::System::Registry::*;
-    let Some(exe_dir) = std::env::current_exe()
-        .ok()
-        .and_then(|e| e.parent().map(|d| d.to_path_buf()))
-    else {
+    let Some(here) = exe_dir() else {
         return;
     };
-    unsafe {
-        let mut key = HKEY::default();
-        let path =
-            windows::core::w!("Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Fader");
-        if RegOpenKeyExW(
-            HKEY_CURRENT_USER,
-            path,
-            Some(0),
-            KEY_QUERY_VALUE | KEY_SET_VALUE,
-            &mut key,
-        )
-        .is_err()
-        {
-            return;
-        }
-        let mut buf = vec![0u16; 1024];
-        let mut len = (buf.len() * 2) as u32;
-        let ok = RegQueryValueExW(
-            key,
-            windows::core::w!("InstallLocation"),
-            None,
-            None,
-            Some(buf.as_mut_ptr() as *mut u8),
-            Some(&mut len),
-        )
-        .is_ok();
-        // Only read the value when the call worked: on failure `len` can be
-        // the size it would need, which is bigger than the buffer.
-        let here = ok.then(|| {
-            let n = (len as usize / 2).min(buf.len());
-            String::from_utf16_lossy(&buf[..n])
-                .trim_end_matches('\0')
-                .to_string()
-        });
-        if here.is_some_and(|h| std::path::Path::new(&h) == exe_dir) {
-            let v = wide(version);
-            let bytes = std::slice::from_raw_parts(v.as_ptr() as *const u8, v.len() * 2);
-            let _ = RegSetValueExW(
-                key,
-                windows::core::w!("DisplayVersion"),
-                Some(0),
-                REG_SZ,
-                Some(bytes),
-            );
-        }
-        let _ = RegCloseKey(key);
+    let Some(key) = Key::open(UNINSTALL_KEY, KEY_QUERY_VALUE | KEY_SET_VALUE) else {
+        return;
+    };
+    let installed_here = key
+        .string(w!("InstallLocation"))
+        .is_some_and(|location| Path::new(&location) == here);
+    if installed_here {
+        key.set_string(w!("DisplayVersion"), version);
     }
 }
 

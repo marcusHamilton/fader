@@ -76,7 +76,7 @@ impl App {
                 if let Some(exe) = self.updater.installed(r) {
                     log("Update installed; restarting");
                     match std::process::Command::new(&exe).arg("--updated").spawn() {
-                        Ok(_) => unsafe { PostQuitMessage(0) },
+                        Ok(_) => quit(),
                         Err(e) => {
                             self.updater.status = update::Status::Failed(format!(
                                 "The update is installed; restart Fader to use it ({e})."
