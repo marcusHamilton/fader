@@ -216,8 +216,10 @@ impl Config {
             {
                 errors.push(format!("There are two channels named \"{name}\""));
             }
-            if c.apps.is_empty() {
-                errors.push(format!("Channel \"{name}\" lists no apps"));
+            if name.contains(';') {
+                errors.push(format!(
+                    "Channel \"{name}\" has a ; in its name, which hotkeys use to join actions"
+                ));
             }
             if let Some(v) = c.volume {
                 if v > 100 {

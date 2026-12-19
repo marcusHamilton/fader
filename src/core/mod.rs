@@ -2,5 +2,7 @@
 pub mod config;
 pub mod devices;
 pub mod drift;
+pub mod edit;
 pub mod hotkey;
 pub mod mixer;
+pub mod view;

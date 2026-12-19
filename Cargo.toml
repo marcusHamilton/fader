@@ -45,3 +45,8 @@ opt-level = 3
 lto = true
 codegen-units = 1
 strip = true
+
+# Only for `cargo run --example preview`, which draws the window to PNGs.
+[dev-dependencies]
+tiny-skia = "0.11"
+fontdue = "0.9"
