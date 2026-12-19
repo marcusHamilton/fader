@@ -14,6 +14,38 @@ impl App {
         }
     }
 
+    /// The main output and dual output's second device, as the window
+    /// names them.
+    pub(super) fn output_names(&self) -> OutputNames {
+        let (sinks, default) = Self::sinks_and_default();
+        let current = self.current_output(default.as_deref());
+        let main = current
+            .and_then(|c| sinks.iter().find(|s| s.name == c))
+            .map_or_else(|| "No output".into(), |s| s.description.clone());
+        let chosen = &self.settings.config.mirror.to;
+        let mirror_device = match &self.dual {
+            Some(d) => Some(d.to.description.clone()),
+            None if chosen.is_empty() => None,
+            None => Some(
+                pick_device(&pulse::devices(&sinks), chosen, None)
+                    .map_or_else(|| chosen.clone(), |d| d.name.clone()),
+            ),
+        };
+        OutputNames {
+            main,
+            mirror_device,
+        }
+    }
+
+    /// Saves dual output's second device and turns dual output on with it.
+    pub(super) fn set_mirror_device(&mut self, name: String) {
+        if !self.edit(Edit::SetMirrorDevice(name)) {
+            return;
+        }
+        self.stop_dual();
+        self.start_dual(true);
+    }
+
     pub(super) fn start_dual(&mut self, loud: bool) -> bool {
         let (sinks, default) = Self::sinks_and_default();
         let devs = pulse::devices(&sinks);
@@ -21,10 +53,14 @@ impl App {
         let from = pick_device(&devs, &self.settings.config.mirror.from, default.as_deref());
         let to = pick_device(&devs, &self.settings.config.mirror.to, default.as_deref());
         let (Some(from), Some(to)) = (from, to) else {
-            let msg = format!(
-                "Couldn't find both outputs (from \"{}\", to \"{}\"). Run fader --devices to see their names.",
-                self.settings.config.mirror.from, self.settings.config.mirror.to
-            );
+            let msg = if self.settings.config.mirror.to.is_empty() {
+                "Choose the second device first: click Dual output in Fader's window.".to_string()
+            } else {
+                format!(
+                    "Couldn't find both outputs (from \"{}\", to \"{}\"). Run fader --devices to see their names.",
+                    self.settings.config.mirror.from, self.settings.config.mirror.to
+                )
+            };
             log(&msg);
             if loud {
                 notify("Dual output", &msg);
@@ -36,7 +72,7 @@ impl App {
                 notify(
                     "Dual output",
                     &format!(
-                        "Both outputs are {}. Pick another second output in the settings file.",
+                        "Both outputs are {}. Choose another second device in Fader's window.",
                         to.name
                     ),
                 );

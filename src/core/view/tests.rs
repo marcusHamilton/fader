@@ -212,6 +212,8 @@ fn the_group_editor_offers_every_control_and_stays_inside_the_window() {
 #[test]
 fn every_settings_row_works_from_anywhere_on_it() {
     let v = SettingsView {
+        output: "Headphones".into(),
+        mirror_device: Some("Speakers".into()),
         start_at_login: false,
         startup_title: "Start with Windows".into(),
         popup: true,

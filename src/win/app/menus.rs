@@ -7,6 +7,7 @@ use crate::core::mixer::normalize_exe;
 impl App {
     pub(super) fn on_tray_menu(&mut self) {
         let devices = self.devices();
+        let mirror_devices = self.mirror_device_choices();
         let mut items = vec![MenuItem::action(CMD_OPEN, "Open Fader")];
         items.extend(self.group_level_notes());
         items.push(MenuItem::Separator);
@@ -15,6 +16,10 @@ impl App {
             format!("Dual output to {}", self.mirror_target_name()),
             self.mirror.is_some(),
         ));
+        items.push(MenuItem::Sub {
+            text: "Dual output also plays on".into(),
+            items: self.mirror_device_items(&mirror_devices),
+        });
         items.push(MenuItem::Sub {
             text: "Output device".into(),
             items: self.device_items(&devices),
@@ -31,7 +36,11 @@ impl App {
         items.push(MenuItem::Separator);
         items.push(MenuItem::action(CMD_QUIT, "Quit"));
         let chosen = ui::show_menu(self.hwnd, &items);
-        self.on_tray_choice(chosen, &devices);
+        if let Some(device) = picked(chosen, CMD_MIRROR_DEVICE, &mirror_devices) {
+            self.set_mirror_device(device.name);
+        } else {
+            self.on_tray_choice(chosen, &devices);
+        }
     }
 
     fn on_tray_choice(&mut self, chosen: u32, devices: &[DeviceInfo]) {
@@ -47,10 +56,7 @@ impl App {
             CMD_LOG => open_with("explorer.exe", &data_dir().display().to_string()),
             CMD_QUIT => quit(),
             id => {
-                let device = id
-                    .checked_sub(CMD_DEVICE)
-                    .and_then(|i| devices.get(i as usize).cloned());
-                if let Some(device) = device {
+                if let Some(device) = picked(id, CMD_DEVICE, devices) {
                     self.set_output(&device);
                 }
             }
@@ -169,6 +175,12 @@ impl App {
             None => text,
         }
     }
+}
+
+/// The device a menu id stands for, where the menu numbered `devices` from `first`.
+pub(super) fn picked(id: u32, first: u32, devices: &[DeviceInfo]) -> Option<DeviceInfo> {
+    let i = id.checked_sub(first)?;
+    devices.get(usize::try_from(i).ok()?).cloned()
 }
 
 pub(super) fn open_with(program: &str, arg: &str) {

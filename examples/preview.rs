@@ -102,6 +102,8 @@ fn main() {
     };
 
     let settings = Screen::Settings(SettingsView {
+        output: "Headphones".into(),
+        mirror_device: Some("Speakers".into()),
         start_at_login: true,
         startup_title: "Start with Windows".into(),
         popup: true,

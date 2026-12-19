@@ -77,25 +77,11 @@ impl App {
             Page::Mixer | Page::Picker(_) => {
                 let list = audio::sessions(&self.en, &mut self.names);
                 let focused = self.front_exe(&list);
-                let devs = self.devices();
-                let default = audio::default_output_id(&self.en);
+                let outputs = self.output_names();
+                let output = outputs.main;
                 let config = &self.settings.config;
-                let output = devs
-                    .iter()
-                    .find(|d| Some(&d.id) == default.as_ref())
-                    .map(|d| short(&d.name))
-                    .unwrap_or_else(|| "No output".into());
-                let device = match &self.mirror {
-                    Some(m) => Some(short(&m.to_name)),
-                    None if !config.mirror.to.is_empty() => Some(
-                        pick_device(&devs, &config.mirror.to, default.as_deref())
-                            .map(|d| short(&d.name))
-                            .unwrap_or_else(|| config.mirror.to.clone()),
-                    ),
-                    None => None,
-                };
                 let mirror = MirrorView {
-                    device,
+                    device: outputs.mirror_device,
                     on: self.mirror.is_some(),
                     level: self.mirror_level as f32 / 100.0,
                     muted: self.mirror_muted,
@@ -114,6 +100,7 @@ impl App {
             Page::Settings => Screen::Settings(screens::settings_view(
                 config,
                 "Start with Windows",
+                self.output_names(),
                 self.settings_notice.clone(),
                 &self.updater.status,
             )),
@@ -176,6 +163,10 @@ impl App {
             }
             UiCmd::OutputMenu => {
                 self.output_menu();
+                true
+            }
+            UiCmd::MirrorDeviceMenu => {
+                self.mirror_device_menu();
                 true
             }
             UiCmd::OpenSettings => {
@@ -290,11 +281,18 @@ impl App {
         let devices = self.devices();
         let items = self.device_items(&devices);
         let chosen = ui::show_menu(self.dialog_owner(), &items);
-        let device = chosen
-            .checked_sub(CMD_DEVICE)
-            .and_then(|i| devices.get(i as usize).cloned());
-        if let Some(device) = device {
+        if let Some(device) = picked(chosen, CMD_DEVICE, &devices) {
             self.set_output(&device);
+        }
+    }
+
+    /// Every output but the main one, as a menu for dual output's second device.
+    fn mirror_device_menu(&mut self) {
+        let devices = self.mirror_device_choices();
+        let items = self.mirror_device_items(&devices);
+        let chosen = ui::show_menu(self.dialog_owner(), &items);
+        if let Some(device) = picked(chosen, CMD_MIRROR_DEVICE, &devices) {
+            self.set_mirror_device(device.name);
         }
     }
 

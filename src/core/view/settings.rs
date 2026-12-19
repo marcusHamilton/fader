@@ -9,6 +9,7 @@ const SWITCH_ROOM: f32 = 90.0;
 pub(super) fn layout_settings(l: &mut Layout, v: &SettingsView, t: &Theme, ui: &Interaction) {
     let header = page_header(l, t, ui, "Settings");
     let y = header.bottom() + 10.0;
+    let y = sound_card(l, v, t, ui, y) + GAP;
     let y = switches_card(l, v, t, ui, y) + GAP;
     let y = settings_file_card(l, t, ui, y) + GAP;
     let y = backup_card(l, v, t, ui, y);
@@ -22,6 +23,47 @@ pub(super) fn layout_settings(l: &mut Layout, v: &SettingsView, t: &Theme, ui: &
         align: Align::Left,
     });
     l.height = y + 26.0 + PAD;
+}
+
+/// Where the sound goes: the main output and dual output's second device,
+/// each opening the list of devices. Returns the card's bottom.
+fn sound_card(l: &mut Layout, v: &SettingsView, t: &Theme, ui: &Interaction, y: f32) -> f32 {
+    let second = v.mirror_device.as_deref().unwrap_or("Not chosen yet");
+    let rows = [
+        ("Main output", v.output.as_str(), Hit::Output),
+        ("Dual output also plays on", second, Hit::MirrorDevice),
+    ];
+    let card = Rect::new(PAD, y, WIDTH - 2.0 * PAD, ROW_H * rows.len() as f32);
+    card_box(l, t, card, t.card);
+    for (i, (title, detail, hit)) in rows.into_iter().enumerate() {
+        let row = Rect::new(card.x, card.y + i as f32 * ROW_H, card.w, ROW_H);
+        if i > 0 {
+            divider(l, t, row);
+        }
+        list_row(l, t, ui, row, (title, detail), hit);
+    }
+    card.bottom()
+}
+
+/// A row that opens something: title, detail and a chevron, lit on hover.
+fn list_row(l: &mut Layout, t: &Theme, ui: &Interaction, row: Rect, text: (&str, &str), hit: Hit) {
+    if ui.hover == Some(hit) {
+        l.prims.push(Prim::Rect {
+            r: Rect::new(row.x + 4.0, row.y + 4.0, row.w - 8.0, row.h - 8.0),
+            radius: 8.0,
+            fill: t.card_hover,
+            stroke: None,
+        });
+    }
+    title_and_detail(l, t, row, row.w - 60.0, text, t.text2);
+    l.prims.push(Prim::Icon {
+        icon: Icon::ChevronRight,
+        cx: row.right() - 18.0,
+        cy: row.center_y(),
+        size: 11.0,
+        color: t.text2,
+    });
+    l.hits.push((row, hit));
 }
 
 /// Start at sign-in and the level popup. Returns the card's bottom.
@@ -62,7 +104,7 @@ fn settings_file_card(l: &mut Layout, t: &Theme, ui: &Interaction, y: f32) -> f3
         t,
         card,
         card.w - 60.0,
-        ("Settings file", "Dual output devices, routes and more"),
+        ("Settings file", "Hotkeys, output cycle, routes and more"),
         t.text2,
     );
     l.prims.push(Prim::Icon {

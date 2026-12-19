@@ -10,7 +10,7 @@ use crate::core::devices::{next_in_cycle, pick_device};
 use crate::core::edit::{rule_label, Edit};
 use crate::core::hotkey::Hotkey;
 use crate::core::mixer::{is_shell_app, GroupLevels, Matcher};
-use crate::core::screens::{self, apply_action, level_text, Playing};
+use crate::core::screens::{self, apply_action, level_text, OutputNames, Playing};
 use crate::core::settings::SettingsFile;
 use crate::core::update;
 use crate::core::view::{pretty_app, MirrorView, Notice, PickItem, PickerView, Screen, Slot};
@@ -458,12 +458,16 @@ impl App {
     }
 
     /// Saves an edit made in the window (core::settings guards the file).
-    fn edit(&mut self, e: Edit) {
+    /// Saves a change made in the window. Returns false if it was refused.
+    fn edit(&mut self, e: Edit) -> bool {
         let deleting = matches!(e, Edit::Delete(_));
         let added = matches!(e, Edit::AddGroup);
         let saved = match self.settings.save_edit(e) {
             Ok(s) => s,
-            Err(msg) => return self.error(msg),
+            Err(msg) => {
+                self.error(msg);
+                return false;
+            }
         };
         if deleting {
             self.levels.clear();
@@ -481,6 +485,7 @@ impl App {
         }
         self.sync_startup();
         log("Settings saved from the window");
+        true
     }
 
     fn error(&mut self, msg: String) {

@@ -50,7 +50,7 @@ background and stays out of the way. Install it, press **F7** and **F8**, done.
 - 🎮 **"Window in front" group.** Whatever game you're playing right now gets
   its own level, without naming it.
 - 🔊 **Dual output.** Headphones and speakers at once, each with its own level,
-  toggled with one hotkey.
+  toggled with one hotkey. Pick the second device right on its card.
 - 🔀 **Split output.** Send one app to a different device: Discord to the
   headset, the game to the speakers.
 - 🆕 **New apps join their group's level** the moment they start playing.
@@ -67,7 +67,7 @@ background and stays out of the way. Install it, press **F7** and **F8**, done.
 <p align="center">
   <img src="docs/screenshots/groups-dark.png" width="250" alt="The groups list">
   <img src="docs/screenshots/group-dark.png" width="250" alt="Editing a group: apps, hotkeys, start level">
-  <img src="docs/screenshots/settings-dark.png" width="250" alt="Settings: startup, popup, export and import, updates">
+  <img src="docs/screenshots/settings-dark.png" width="250" alt="Settings: outputs, startup, popup, export and import, updates">
 </p>
 
 ## Default hotkeys

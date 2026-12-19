@@ -213,13 +213,23 @@ pub fn group_view(config: &Config, c: usize, ctl: &Controller) -> Option<GroupEd
     })
 }
 
+/// Where the sound goes, by the names the window shows.
+pub struct OutputNames {
+    pub main: String,
+    /// Dual output's second device, if one is chosen.
+    pub mirror_device: Option<String>,
+}
+
 pub fn settings_view(
     config: &Config,
     startup_title: &str,
+    outputs: OutputNames,
     notice: Option<Notice>,
     update: &crate::core::update::Status,
 ) -> SettingsView {
     SettingsView {
+        output: outputs.main,
+        mirror_device: outputs.mirror_device,
         start_at_login: config.start_at_login,
         startup_title: startup_title.into(),
         popup: config.osd,

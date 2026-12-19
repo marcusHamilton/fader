@@ -42,6 +42,8 @@ pub enum Edit {
     SetStartAtLogin(bool),
     SetPopup(bool),
     SetAutoUpdate(bool),
+    /// Dual output's second device, by name.
+    SetMirrorDevice(String),
 }
 
 impl Edit {
@@ -57,7 +59,8 @@ impl Edit {
             Edit::AddGroup
             | Edit::SetStartAtLogin(_)
             | Edit::SetPopup(_)
-            | Edit::SetAutoUpdate(_) => None,
+            | Edit::SetAutoUpdate(_)
+            | Edit::SetMirrorDevice(_) => None,
         }
     }
 }
@@ -231,7 +234,22 @@ impl Config {
                 self.updates.auto = on;
                 Ok(None)
             }
+            Edit::SetMirrorDevice(name) => self.set_mirror_device(&name).map(|()| None),
         }
+    }
+
+    fn set_mirror_device(&mut self, name: &str) -> Result<(), String> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("Choose a device for dual output".into());
+        }
+        if name.eq_ignore_ascii_case(self.mirror.from.trim()) {
+            return Err(format!(
+                "Dual output already copies from {name}, so it can't copy to it too"
+            ));
+        }
+        self.mirror.to = name.to_string();
+        Ok(())
     }
 
     /// A new empty group with a name no other group has.
@@ -576,6 +594,22 @@ mod tests {
         assert_eq!(back.updates.repo, "someone/fader");
         assert!(back.start_at_login);
         assert!(!back.osd);
+    }
+
+    #[test]
+    fn the_second_device_saves_and_never_loops_back() {
+        let mut c = cfg();
+        c.apply(Edit::SetMirrorDevice(" Speakers (Realtek Audio) ".into()))
+            .unwrap();
+        let back = Config::parse(&c.to_toml()).unwrap();
+        assert_eq!(back.mirror.to, "Speakers (Realtek Audio)");
+        c.mirror.from = "Headphones".into();
+        assert!(c.apply(Edit::SetMirrorDevice("headphones".into())).is_err());
+        assert!(c.apply(Edit::SetMirrorDevice("  ".into())).is_err());
+        assert_eq!(
+            c.mirror.to, "Speakers (Realtek Audio)",
+            "a refused pick changes nothing"
+        );
     }
 
     #[test]

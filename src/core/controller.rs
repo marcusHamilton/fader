@@ -7,6 +7,7 @@ use crate::core::config::{Action, Target};
 use crate::core::edit::{Edit, KeyKind};
 use crate::core::hotkey::Hotkey;
 use crate::core::view::{self, Hit, Interaction, Layout, Measure, Screen, Slot, Theme};
+use std::time::{Duration, Instant};
 
 /// What the window asks the app to do. The app does it, then gives the
 /// window a fresh screen to show.
@@ -18,6 +19,8 @@ pub enum UiCmd {
     Wheel(Slot, bool),
     ToggleMirror,
     OutputMenu,
+    /// Choose dual output's second device.
+    MirrorDeviceMenu,
     OpenSettings,
     Export,
     Import,
@@ -82,18 +85,10 @@ pub enum Page {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pick {
     Output,
+    /// Dual output's second device.
+    MirrorDevice,
     /// An app to add to group `c`.
     App(usize),
-}
-
-impl Pick {
-    /// The page to go back to.
-    fn parent(self) -> Page {
-        match self {
-            Pick::Output => Page::Mixer,
-            Pick::App(c) => Page::Group(c),
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -126,6 +121,31 @@ fn is_modifier(vk: u32) -> bool {
     matches!(vk, 0x10 | 0x11 | 0x12 | 0x5B | 0x5C | 0xA0..=0xA5)
 }
 
+/// Tells a double click from two single ones, for platforms whose events
+/// don't say. Windows does this itself, with the user's own speed setting.
+#[derive(Debug, Default)]
+pub struct DoubleClicks {
+    last: Option<(Instant, f32, f32)>,
+}
+
+impl DoubleClicks {
+    const WITHIN: Duration = Duration::from_millis(500);
+    /// How far the pointer may move between the clicks, in DIPs.
+    const NEAR: f32 = 4.0;
+
+    /// Records a press and says whether it finishes a double click.
+    pub fn is_double(&mut self, at: Instant, x: f32, y: f32) -> bool {
+        let double = self.last.is_some_and(|(then, px, py)| {
+            at.saturating_duration_since(then) <= Self::WITHIN
+                && (x - px).abs() <= Self::NEAR
+                && (y - py).abs() <= Self::NEAR
+        });
+        // A third quick click starts a new pair rather than another double.
+        self.last = if double { None } else { Some((at, x, y)) };
+        double
+    }
+}
+
 pub struct Controller {
     pub page: Page,
     pub ui: Interaction,
@@ -140,6 +160,8 @@ pub struct Controller {
     pub confirm_delete: bool,
     /// Where the pointer last was, for platforms whose clicks don't say.
     pub pointer: Option<(f32, f32)>,
+    /// The page a list page goes back to.
+    picker_from: Page,
     /// Mouse wheel movement not yet turned into a step.
     wheel: i32,
 }
@@ -149,6 +171,7 @@ fn command_for(hit: Hit) -> Option<UiCmd> {
     Some(match hit {
         Hit::Mute(slot) => UiCmd::ToggleMute(slot),
         Hit::MirrorSwitch => UiCmd::ToggleMirror,
+        Hit::MirrorDevice => UiCmd::MirrorDeviceMenu,
         Hit::Output => UiCmd::OutputMenu,
         Hit::OpenFile => UiCmd::OpenSettings,
         Hit::Export => UiCmd::Export,
@@ -173,6 +196,7 @@ impl Controller {
             error: None,
             confirm_delete: false,
             pointer: None,
+            picker_from: Page::Mixer,
             wheel: 0,
         }
     }
@@ -237,7 +261,7 @@ impl Controller {
     fn parent(&self) -> Page {
         match self.page {
             Page::Group(_) => Page::Groups,
-            Page::Picker(p) => p.parent(),
+            Page::Picker(_) => self.picker_from,
             _ => Page::Mixer,
         }
     }
@@ -257,6 +281,9 @@ impl Controller {
     /// Shows a list page. The app gives it a `Screen::Picker` on the refresh.
     pub fn open_picker(&mut self, p: Pick) -> Vec<UiCmd> {
         let mut cmds = Vec::new();
+        if !matches!(self.page, Page::Picker(_)) {
+            self.picker_from = self.page;
+        }
         self.go(Page::Picker(p), &mut cmds);
         cmds
     }
@@ -340,7 +367,10 @@ impl Controller {
     }
 
     fn click(&mut self, hit: Hit, cmds: &mut Vec<UiCmd>) {
-        if let Some(cmd) = command_for(hit) {
+        if hit == Hit::MirrorSwitch && !self.mirror_device_chosen() {
+            // Dual output can't start until it knows where to play.
+            cmds.push(UiCmd::MirrorDeviceMenu);
+        } else if let Some(cmd) = command_for(hit) {
             cmds.push(cmd);
         } else if let Some(edit) = self.switch_flip(hit) {
             cmds.push(UiCmd::Edit(edit));
@@ -349,6 +379,23 @@ impl Controller {
         } else {
             self.click_on_group_page(hit, cmds);
         }
+    }
+
+    fn mirror_device_chosen(&self) -> bool {
+        match &self.screen {
+            Some(Screen::Mixer(m)) => m.mirror.device.is_some(),
+            _ => true,
+        }
+    }
+
+    /// A second click soon after the first, at the same place. The first
+    /// click has already been handled as a click.
+    pub fn double_click(&mut self, x: f32, y: f32) -> Out {
+        let mut out = Out::default();
+        if let (Page::Mixer, Some(Hit::Card(Slot::Group(g)))) = (self.page, self.hit(x, y)) {
+            self.go(Page::Group(g), &mut out.cmds);
+        }
+        out
     }
 
     /// The edit a switch makes when clicked: the opposite of what it shows.
@@ -387,7 +434,7 @@ impl Controller {
         match (hit, self.page) {
             (Hit::Pick(i), Page::Picker(picker)) => {
                 cmds.push(UiCmd::Picked(picker, i));
-                self.go(picker.parent(), cmds);
+                self.go(self.picker_from, cmds);
             }
             (Hit::NameField, _) => self.start_editing_name(cmds),
             (Hit::RemoveApp(j), Page::Group(g)) => cmds.push(UiCmd::Edit(Edit::RemoveApp(g, j))),
@@ -785,8 +832,8 @@ mod tests {
         c.key(VK_ESCAPE, 0);
         assert_eq!(
             c.page,
-            Page::Mixer,
-            "Esc on the output list goes to the mixer"
+            Page::Group(1),
+            "Esc goes back to where the list was opened"
         );
     }
 
@@ -816,5 +863,60 @@ mod tests {
         assert_eq!(UiCmd::SetLevel(Slot::Mirror, 0.5).group(), None);
         assert_eq!(percent(0.456), 46);
         assert_eq!(percent(1.7), 100);
+    }
+
+    #[test]
+    fn double_clicking_a_group_opens_its_settings() {
+        let mut c = ctl(mixer_screen(), Page::Mixer);
+        let (x, y) = center_of(&c, Hit::Card(Slot::Group(0)));
+        c.mouse_down(x, y);
+        assert_eq!(c.page, Page::Mixer, "one click only selects");
+        let out = c.double_click(x, y);
+        assert_eq!(c.page, Page::Group(0));
+        assert_eq!(out.cmds, vec![UiCmd::Refresh]);
+    }
+
+    #[test]
+    fn double_clicks_are_quick_and_in_one_place() {
+        let mut d = DoubleClicks::default();
+        let t = Instant::now();
+        assert!(!d.is_double(t, 10.0, 10.0));
+        assert!(d.is_double(t + Duration::from_millis(300), 12.0, 11.0));
+        assert!(
+            !d.is_double(t + Duration::from_millis(400), 12.0, 11.0),
+            "a third click starts again"
+        );
+        assert!(
+            !d.is_double(t + Duration::from_millis(1200), 12.0, 11.0),
+            "too slow"
+        );
+        assert!(
+            !d.is_double(t + Duration::from_millis(1300), 40.0, 11.0),
+            "moved away"
+        );
+    }
+
+    #[test]
+    fn dual_output_with_no_device_asks_for_one_first() {
+        let mut screen = mixer_screen();
+        if let Screen::Mixer(m) = &mut screen {
+            m.mirror.device = None;
+        }
+        let mut c = ctl(screen, Page::Mixer);
+        let (x, y) = center_of(&c, Hit::MirrorSwitch);
+        let out = c.mouse_down(x, y);
+        assert_eq!(out.cmds, vec![UiCmd::MirrorDeviceMenu]);
+    }
+
+    #[test]
+    fn a_list_page_goes_back_where_it_was_opened() {
+        let mut c = ctl(mixer_screen(), Page::Settings);
+        c.open_picker(Pick::MirrorDevice);
+        c.key(VK_ESCAPE, 0);
+        assert_eq!(c.page, Page::Settings);
+        c.page = Page::Mixer;
+        c.open_picker(Pick::Output);
+        c.key(VK_ESCAPE, 0);
+        assert_eq!(c.page, Page::Mixer);
     }
 }

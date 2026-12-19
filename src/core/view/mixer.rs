@@ -38,9 +38,9 @@ pub(super) fn layout_mixer(
         y += CARD_H + GAP;
     }
     let y = if view.mirror.on {
-        mirror_on_card(l, &view.mirror, t, ui, y)
+        mirror_on_card(l, &view.mirror, t, ui, me, y)
     } else {
-        mirror_off_card(l, &view.mirror, t, ui, y)
+        mirror_off_card(l, &view.mirror, t, ui, me, y)
     } + GAP;
     footer(l, t, ui, y);
 }
@@ -92,29 +92,44 @@ fn output_button(
 }
 
 /// Dual output while on: its own slider card with the switch. Returns its bottom.
-fn mirror_on_card(l: &mut Layout, m: &MirrorView, t: &Theme, ui: &Interaction, y: f32) -> f32 {
+fn mirror_on_card(
+    l: &mut Layout,
+    m: &MirrorView,
+    t: &Theme,
+    ui: &Interaction,
+    me: &dyn Measure,
+    y: f32,
+) -> f32 {
     let card = Rect::new(PAD, y, WIDTH - 2.0 * PAD, CARD_H + 10.0);
-    let detail = format!("Also on {}", m.device.as_deref().unwrap_or("second device"));
     let c = SliderCard {
         slot: Slot::Mirror,
         accent: MIRROR_ACCENT,
         name: "Dual output",
-        detail: &detail,
+        detail: "",
         level: m.level,
         muted: m.muted,
         badge: Badge::Icon(Icon::Speakers),
     };
     slider_card(l, t, ui, card, &c);
+    mirror_device_line(l, m, t, ui, me, (card.x + 56.0, card.y + 30.0));
     let switch_at = Rect::new(card.right() - 58.0, card.y + 16.0, 42.0, 22.0);
     switch(l, t, ui, switch_at, true, MIRROR_ACCENT);
     card.bottom()
 }
 
 /// Dual output while off: a row you click to turn it on. Returns its bottom.
-fn mirror_off_card(l: &mut Layout, m: &MirrorView, t: &Theme, ui: &Interaction, y: f32) -> f32 {
+fn mirror_off_card(
+    l: &mut Layout,
+    m: &MirrorView,
+    t: &Theme,
+    ui: &Interaction,
+    me: &dyn Measure,
+    y: f32,
+) -> f32 {
     let card = Rect::new(PAD, y, WIDTH - 2.0 * PAD, 64.0);
     let hovered = ui.hover == Some(Hit::MirrorSwitch);
     card_box(l, t, card, if hovered { t.card_hover } else { t.card });
+    l.hits.push((card, Hit::MirrorSwitch));
     let tint = MIRROR_ACCENT.with_alpha(if t.dark { 70 } else { 40 });
     badge(
         l,
@@ -132,22 +147,63 @@ fn mirror_off_card(l: &mut Layout, m: &MirrorView, t: &Theme, ui: &Interaction, 
         color: t.text,
         align: Align::Left,
     });
-    let detail = match &m.device {
-        Some(d) => format!("Also play on {d}"),
-        None => "Name a second device in settings".into(),
-    };
+    mirror_device_line(l, m, t, ui, me, (card.x + 56.0, card.y + 32.0));
+    let switch_at = Rect::new(card.right() - 58.0, card.center_y() - 11.0, 42.0, 22.0);
+    switch(l, t, ui, switch_at, false, MIRROR_ACCENT);
+    card.bottom()
+}
+
+/// "Also on" and the second device as a button that lists the devices,
+/// starting at `(x, y)`.
+fn mirror_device_line(
+    l: &mut Layout,
+    m: &MirrorView,
+    t: &Theme,
+    ui: &Interaction,
+    me: &dyn Measure,
+    (x, y): (f32, f32),
+) {
+    const SIZE: f32 = 12.0;
+    let lead = "Also on";
+    let lead_w = me.width(lead, SIZE, false);
     l.prims.push(Prim::Text {
-        r: Rect::new(card.x + 56.0, card.y + 32.0, 220.0, 18.0),
-        text: detail,
-        size: 12.0,
+        r: Rect::new(x, y, lead_w + 2.0, 18.0),
+        text: lead.into(),
+        size: SIZE,
         bold: false,
         color: t.text2,
         align: Align::Left,
     });
-    let switch_at = Rect::new(card.right() - 58.0, card.center_y() - 11.0, 42.0, 22.0);
-    switch(l, t, ui, switch_at, false, MIRROR_ACCENT);
-    l.hits.push((card, Hit::MirrorSwitch));
-    card.bottom()
+    let label = m.device.as_deref().unwrap_or("choose a device");
+    let label_w = me.width(label, SIZE, false).min(150.0);
+    let chip = Rect::new(x + lead_w + 4.0, y - 2.0, label_w + 30.0, 22.0);
+    let hovered = ui.hover == Some(Hit::MirrorDevice);
+    l.prims.push(Prim::Rect {
+        r: chip,
+        radius: 11.0,
+        fill: if hovered {
+            MIRROR_ACCENT.with_alpha(if t.dark { 70 } else { 40 })
+        } else {
+            MIRROR_ACCENT.with_alpha(if t.dark { 40 } else { 22 })
+        },
+        stroke: None,
+    });
+    l.prims.push(Prim::Text {
+        r: Rect::new(chip.x + 10.0, chip.y, label_w + 2.0, chip.h),
+        text: label.into(),
+        size: SIZE,
+        bold: false,
+        color: t.text,
+        align: Align::Left,
+    });
+    l.prims.push(Prim::Icon {
+        icon: Icon::Chevron,
+        cx: chip.right() - 11.0,
+        cy: chip.center_y(),
+        size: 8.0,
+        color: t.text2,
+    });
+    l.hits.push((chip, Hit::MirrorDevice));
 }
 
 /// Into the group editor, and the settings page.

@@ -17,6 +17,8 @@ pub enum Hit {
     /// Anywhere on a card: the mouse wheel changes that level.
     Card(Slot),
     MirrorSwitch,
+    /// Dual output's second device, which opens the list of devices.
+    MirrorDevice,
     Output,
     Settings,
     EditGroups,

@@ -2,13 +2,14 @@
 //! What clicks and keys do lives in the shared controller, so this file only
 //! turns window events into controller calls and paints the layout.
 
-use crate::core::controller::{Controller, Cursor, Out};
+use crate::core::controller::{Controller, Cursor, DoubleClicks, Out};
 use crate::core::hotkey::{MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN};
 use crate::core::view::{Screen, Slot, Theme};
 use crate::skia::{render, Fonts};
 use softbuffer::{Context, Surface};
 use std::num::NonZeroU32;
 use std::rc::Rc;
+use std::time::Instant;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::ActiveEventLoop;
@@ -20,6 +21,7 @@ pub struct UiWindow {
     surface: Surface<Rc<Window>, Rc<Window>>,
     _context: Context<Rc<Window>>,
     pub ctl: Controller,
+    clicks: DoubleClicks,
     mods: ModifiersState,
     size: (f32, f32),
 }
@@ -52,6 +54,7 @@ impl UiWindow {
             surface,
             _context: context,
             ctl: Controller::new(theme),
+            clicks: DoubleClicks::default(),
             mods: ModifiersState::empty(),
             size: (0.0, 0.0),
         })
@@ -173,7 +176,11 @@ impl UiWindow {
             } => match state {
                 ElementState::Pressed => {
                     let (x, y) = self.pointer()?;
-                    self.ctl.mouse_down(x, y)
+                    let mut out = self.ctl.mouse_down(x, y);
+                    if self.clicks.is_double(Instant::now(), x, y) {
+                        out.cmds.extend(self.ctl.double_click(x, y).cmds);
+                    }
+                    out
                 }
                 ElementState::Released => self.ctl.mouse_up(),
             },

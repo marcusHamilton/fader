@@ -1,5 +1,6 @@
 //! Output devices: switching the default, dual output and per-app routes.
 use super::*;
+use crate::core::screens::OutputNames;
 
 impl App {
     pub(super) fn devices(&self) -> Vec<DeviceInfo> {
@@ -13,6 +14,64 @@ impl App {
             .map(|d| d.name.as_str())
             .collect::<Vec<_>>()
             .join(", ")
+    }
+
+    /// The main output and dual output's second device, as the window
+    /// names them.
+    pub(super) fn output_names(&self) -> OutputNames {
+        let devs = self.devices();
+        let default = audio::default_output_id(&self.en);
+        let main = devs
+            .iter()
+            .find(|d| Some(&d.id) == default.as_ref())
+            .map_or_else(|| "No output".into(), |d| short(&d.name));
+        let chosen = &self.settings.config.mirror.to;
+        let mirror_device = match &self.mirror {
+            Some(m) => Some(short(&m.to_name)),
+            None if chosen.is_empty() => None,
+            None => Some(
+                pick_device(&devs, chosen, default.as_deref())
+                    .map_or_else(|| chosen.clone(), |d| short(&d.name)),
+            ),
+        };
+        OutputNames {
+            main,
+            mirror_device,
+        }
+    }
+
+    /// The devices dual output can copy to: all but the main output.
+    pub(super) fn mirror_device_choices(&self) -> Vec<DeviceInfo> {
+        let default = audio::default_output_id(&self.en);
+        let mut devices = self.devices();
+        devices.retain(|d| Some(&d.id) != default.as_ref());
+        devices
+    }
+
+    /// The menu items for `devices`, ticking dual output's second device.
+    pub(super) fn mirror_device_items(&self, devices: &[DeviceInfo]) -> Vec<MenuItem> {
+        let chosen = pick_device(devices, &self.settings.config.mirror.to, None);
+        devices
+            .iter()
+            .enumerate()
+            .map(|(i, d)| {
+                MenuItem::check(
+                    CMD_MIRROR_DEVICE + i as u32,
+                    d.name.clone(),
+                    chosen.is_some_and(|c| c.id == d.id),
+                )
+            })
+            .collect()
+    }
+
+    /// Saves dual output's second device and turns dual output on with it.
+    pub(super) fn set_mirror_device(&mut self, name: String) {
+        if !self.edit(Edit::SetMirrorDevice(name)) {
+            return;
+        }
+        self.stop_mirror();
+        self.start_mirror(true);
+        self.update_tip();
     }
 
     /// Returns false (and says why) if it couldn't start.
@@ -32,7 +91,7 @@ impl App {
         };
         let Some(to) = pick_device(&devs, &cfg.to, default.as_deref()).cloned() else {
             let msg = if cfg.to.is_empty() {
-                "Set mirror.to in the settings to the second device's name.".to_string()
+                "Choose the second device first: click Dual output in Fader's window.".to_string()
             } else {
                 format!(
                     "No output device matches \"{}\". Devices: {}",

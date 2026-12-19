@@ -30,11 +30,12 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, IsWindowVisible, LoadCursorW,
-    RegisterClassW, SetCursor, SetForegroundWindow, SetWindowPos, ShowWindow, CS_DROPSHADOW,
-    HTCLIENT, HWND_TOPMOST, IDC_ARROW, IDC_HAND, IDC_IBEAM, SET_WINDOW_POS_FLAGS, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, WM_ACTIVATE, WM_CHAR, WM_KEYDOWN,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_SETCURSOR, WM_SYSCHAR,
-    WM_SYSKEYDOWN, WNDCLASSW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    RegisterClassW, SetCursor, SetForegroundWindow, SetWindowPos, ShowWindow, CS_DBLCLKS,
+    CS_DROPSHADOW, HTCLIENT, HWND_TOPMOST, IDC_ARROW, IDC_HAND, IDC_IBEAM, SET_WINDOW_POS_FLAGS,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, WM_ACTIVATE, WM_CHAR,
+    WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_PAINT, WM_SETCURSOR, WM_SYSCHAR, WM_SYSKEYDOWN, WNDCLASSW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_POPUP,
 };
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
@@ -187,6 +188,14 @@ impl Flyout {
             WM_LBUTTONDOWN => {
                 let (x, y) = self.dip(point_of(lp));
                 let out = self.ctl.mouse_down(x, y);
+                done(self.apply(out))
+            }
+            // With CS_DBLCLKS, Windows sends this in place of the second
+            // press, at the user's own double-click speed.
+            WM_LBUTTONDBLCLK => {
+                let (x, y) = self.dip(point_of(lp));
+                let mut out = self.ctl.mouse_down(x, y);
+                out.cmds.extend(self.ctl.double_click(x, y).cmds);
                 done(self.apply(out))
             }
             WM_LBUTTONUP => {
@@ -393,7 +402,7 @@ fn create_window() -> Option<HWND> {
     // SAFETY: loads Windows' shared arrow cursor, which is never freed.
     let arrow = unsafe { LoadCursorW(None, IDC_ARROW) }.unwrap_or_default();
     let wc = WNDCLASSW {
-        style: CS_DROPSHADOW,
+        style: CS_DROPSHADOW | CS_DBLCLKS,
         lpfnWndProc: Some(proc),
         hInstance: instance(),
         lpszClassName: class,

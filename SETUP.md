@@ -19,10 +19,18 @@ to it makes it fully portable; otherwise settings live in
 ### Switching over from Voicemeeter
 
 1. Quit Voicemeeter.
-2. In Fader's window, click the output pill at the top and pick your real
-   headphones (or use Windows' sound settings).
-3. In Discord, set the output device to **Default**.
-4. Press F7 / F8. Everything else moves; Discord stays put.
+2. In Fader's window, click the output pill at the top and pick the device you
+   listen on most, like your headphones. This is Windows' default output, so
+   it replaces "Voicemeeter Input" there.
+3. In Discord, set the output device to **Default**, so it follows step 2.
+4. For headphones and speakers at once, click **Also on** on the Dual output
+   card, pick your speakers, and it turns on.
+5. Press F7 / F8. Everything else moves; Discord stays put.
+
+Fader needs no virtual sound device: apps play on your real headphones, and
+dual output copies that sound to the second device. If Fader isn't running,
+your sound still works. Once you're happy, you can uninstall Voicemeeter from
+Settings > Apps to remove its virtual devices.
 
 Fader runs in the tray, next to the clock. Double-click it to open the window,
 right-click it for the menu. Running Fader again from the Start menu opens the
@@ -86,7 +94,8 @@ Two groups to start: **Everything** (every app plus system sounds) and
 | Ctrl+Alt+O | Next output device in your list |
 | Ctrl+Alt+R | Reload settings |
 
-Change them in the window: **Edit groups**, pick a group, click a key and press
+Change them in the window: double-click a group (or **Edit groups** and pick
+one), click a key and press
 the new one. A bare key is taken from every app while Fader runs, so bare keys
 are limited to F keys, media keys, Pause and Scroll Lock; anything else needs
 Ctrl or Alt.
@@ -96,7 +105,10 @@ this level when an app opens** in a group to give it a fixed starting level.
 
 ## Dual output
 
-Set the second device in the settings file:
+Click **Also on** on the Dual output card, or **Dual output also plays on** in
+Settings, and pick the second device. The list leaves out your main output,
+since copying a device to itself would loop. With only one output plugged in,
+dual output just stays off. The choice is saved in the settings file:
 
 ```toml
 [mirror]
@@ -105,7 +117,7 @@ to = "Speakers"    # part of the second device's name
 volume = 100       # its own level
 ```
 
-then turn it on from the window or with Ctrl+Alt+D. `fader --devices` lists
+Turn it on or off from the window or with Ctrl+Alt+D. `fader --devices` lists
 the names. On Windows, `fader --check-mirror` opens both devices the way dual
 output does and says if anything's wrong, without playing a sound.
 

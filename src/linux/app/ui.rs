@@ -65,28 +65,10 @@ impl App {
             Page::Mixer => {
                 let list = self.streams();
                 let focused = self.front_exe(&list);
-                let (sinks, default) = Self::sinks_and_default();
-                let current = self.current_output(default.as_deref());
-                let output = current
-                    .and_then(|c| {
-                        sinks
-                            .iter()
-                            .find(|s| s.name == c)
-                            .map(|s| s.description.clone())
-                    })
-                    .unwrap_or_else(|| "No output".into());
-                let devs = pulse::devices(&sinks);
-                let device = match &self.dual {
-                    Some(d) => Some(d.to.description.clone()),
-                    None if !self.settings.config.mirror.to.is_empty() => Some(
-                        pick_device(&devs, &self.settings.config.mirror.to, None)
-                            .map(|d| d.name.clone())
-                            .unwrap_or_else(|| self.settings.config.mirror.to.clone()),
-                    ),
-                    None => None,
-                };
+                let outputs = self.output_names();
+                let output = outputs.main;
                 let mirror = MirrorView {
-                    device,
+                    device: outputs.mirror_device,
                     on: self.dual.is_some(),
                     level: self.mirror_level as f32 / 100.0,
                     muted: self.mirror_muted,
@@ -109,6 +91,7 @@ impl App {
             Page::Settings => Screen::Settings(screens::settings_view(
                 &self.settings.config,
                 "Start when you log in",
+                self.output_names(),
                 self.notice.clone(),
                 &self.updater.status,
             )),
@@ -121,6 +104,7 @@ impl App {
     pub(super) fn picker(&mut self, pick: Pick) -> PickerView {
         let (view, choices) = match pick {
             Pick::Output => self.output_picker(),
+            Pick::MirrorDevice => self.mirror_device_picker(),
             Pick::App(g) => self.app_picker(g),
         };
         self.choices = choices;
@@ -143,6 +127,35 @@ impl App {
             title: "Output".into(),
             items,
             empty: "No output devices found.".into(),
+        };
+        (view, choices)
+    }
+
+    /// Every output but the main one, for dual output to copy to.
+    fn mirror_device_picker(&self) -> (PickerView, Vec<Choice>) {
+        let (sinks, default) = Self::sinks_and_default();
+        let main = self.current_output(default.as_deref());
+        let chosen = &self.settings.config.mirror.to;
+        let others: Vec<_> = sinks
+            .into_iter()
+            .filter(|s| main.as_deref() != Some(&s.name))
+            .collect();
+        let items = others
+            .iter()
+            .map(|sink| PickItem {
+                label: sink.description.clone(),
+                detail: String::new(),
+                selected: sink.description.eq_ignore_ascii_case(chosen),
+            })
+            .collect();
+        let choices = others
+            .into_iter()
+            .map(|s| Choice::Device(s.description))
+            .collect();
+        let view = PickerView {
+            title: "Dual output also plays on".into(),
+            items,
+            empty: "Plug in a second output device to use dual output.".into(),
         };
         (view, choices)
     }
@@ -229,6 +242,10 @@ impl App {
             }
             UiCmd::OutputMenu => {
                 self.open_picker(Pick::Output);
+                true
+            }
+            UiCmd::MirrorDeviceMenu => {
+                self.open_picker(Pick::MirrorDevice);
                 true
             }
             UiCmd::AddAppMenu(g) => {
@@ -341,7 +358,10 @@ impl App {
                 // The window shows the new output, so its popup text isn't needed.
                 let _shown = self.set_output(&name);
             }
-            (Pick::App(g), Some(Choice::Rule(rule))) => self.edit(Edit::AddApp(g, rule)),
+            (Pick::MirrorDevice, Some(Choice::Device(name))) => self.set_mirror_device(name),
+            (Pick::App(g), Some(Choice::Rule(rule))) => {
+                self.edit(Edit::AddApp(g, rule));
+            }
             _ => {}
         }
     }

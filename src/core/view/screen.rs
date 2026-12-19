@@ -53,6 +53,10 @@ pub struct GroupEditView {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct SettingsView {
+    /// The main output's short name.
+    pub output: String,
+    /// Dual output's second device, if one is chosen.
+    pub mirror_device: Option<String>,
     pub start_at_login: bool,
     /// "Start with Windows", or "Start when you log in" on Linux.
     pub startup_title: String,

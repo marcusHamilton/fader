@@ -50,7 +50,7 @@ mod updates;
 mod window;
 
 use cli::cli;
-use menus::open_with;
+use menus::{open_with, picked};
 use outputs::short;
 use startup::{set_startup, startup_enabled};
 
@@ -86,6 +86,7 @@ const CMD_APP_FOCUSED: u32 = 3901;
 const CMD_APP_SYSTEM: u32 = 3902;
 const CMD_APP_BROWSE: u32 = 3903;
 const CMD_DEVICE: u32 = 2000;
+const CMD_MIRROR_DEVICE: u32 = 2500;
 
 struct App {
     hwnd: HWND,
