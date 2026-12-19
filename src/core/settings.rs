@@ -197,9 +197,12 @@ mod tests {
         let path = temp("import");
         std::fs::write(&path, DEFAULT_CONFIG).unwrap();
         let (mut s, _) = SettingsFile::open(path.clone());
+        // Windows checkouts can have CRLF line endings.
+        let default = DEFAULT_CONFIG.replace("\r\n", "\n");
+        assert!(default.contains("[updates]\nauto = true\n"));
         let shared = format!(
             "{}\n[updates]\nauto = true\nrepo = \"someone-else/fader\"\n",
-            DEFAULT_CONFIG.replace("[updates]\nauto = true\n", "")
+            default.replace("[updates]\nauto = true\n", "")
         )
         .replace("start_at_login = false", "start_at_login = true");
         let said = s.import(&shared).unwrap();
