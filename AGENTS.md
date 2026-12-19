@@ -21,13 +21,14 @@ src/core/        platform-free logic, all of it tested
   mixer.rs       which app belongs to which group; levels and steps
   drift.rs       the dual-output ring buffer and its clock correction
   devices.rs     picking a device from a short name
-  view.rs        the window: layout primitives, pages, hit testing
+  view/          the window: layout primitives, widgets, one file per page
   controller.rs  what every click, drag, wheel and key does in the window
   screens.rs     turning settings plus what's playing into screens
   update.rs      release manifest, version checks, download checks
 src/win/         Windows: WASAPI, RegisterHotKey, Direct2D drawing, tray, WinHTTP
 src/linux/       Linux: pactl, X11 grabs, winit + softbuffer window, curl
-src/skia.rs      draws a core layout with tiny-skia (Linux and previews)
+src/skia/        draws a core layout with tiny-skia (Linux and previews)
+tests/           garbled-input tests and the real command line
 installer/       NSIS script and icon
 examples/        preview.rs renders every screen to PNG
 ```
@@ -114,8 +115,12 @@ Habits that keep it there:
 - Platform code that can't be unit tested gets a CLI path (`--apps`,
   `--devices`, `--check-update`, `do "..."`) so it can be tried from a shell
   and in CI.
+- Anything that reads outside input (settings, hotkeys, IPC, the update
+  manifest) gets a garbled-input case in `tests/garbled_input.rs`: it may
+  refuse the input, never panic.
 - CI must stay green on Linux and Windows: fmt, clippy with `-D warnings`,
-  tests, release build, smoke test.
+  docs, tests, release build, smoke test, core coverage of 90% or more, a
+  check on the oldest supported Rust, and the dependency audit.
 
 ## Style
 
@@ -126,10 +131,26 @@ Habits that keep it there:
 - Commits: imperative, about the effect, small. `main` is always releasable,
   because every merge ships to installed copies.
 
+## Clean code
+
+- Functions do one thing and read top to bottom. If a function needs a
+  comment to split it into parts, split it into functions instead.
+- Pass a small struct, not a long list of arguments.
+- Every Windows handle, COM pointer and GDI object has an owner that frees it
+  on drop. No bare `CloseHandle` calls in app code.
+- Every `unsafe` block has a `// SAFETY:` comment that says why it is sound.
+  Lints enforce this, along with no `unwrap`, `expect`, `dbg!` or `todo!`
+  outside tests. Fix the code rather than allowing a lint.
+- A volume group is a "group" everywhere: code, settings, errors, UI. "Channel"
+  means audio channels only.
+- A refactor of drawing code must not change a pixel: render the previews
+  before and after and compare the files.
+
 ## Before you finish
 
 1. `cargo fmt && cargo clippy --all-targets -- -D warnings && cargo test`
 2. `cargo clippy --target x86_64-pc-windows-gnu --all-targets -- -D warnings`
-3. For UI changes: render the previews and look at light and dark.
+3. For UI changes: render the previews and look at light and dark. For
+   drawing refactors, compare them with the previews from before (`cmp`).
 4. Update SETUP.md for anything a user would do differently, and the default
    `fader.toml` comments for new settings.

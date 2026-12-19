@@ -128,7 +128,7 @@ your levels simply stay where they were.
 | Window | Direct2D + DirectWrite on Windows; winit + softbuffer + tiny-skia on Linux. One shared layout engine draws both, so the screens match |
 | Hotkeys | `RegisterHotKey` on Windows, X11 key grabs on Linux, a private Unix socket for `fader do` |
 | Updates | GitHub Releases and a `latest.json` manifest; HTTPS only, size and SHA-256 checked, swapped in one step. [What that does and doesn't protect against](SECURITY.md) |
-| Tests | ~100 unit tests on the shared core, plus smoke tests of the real binaries on Linux and Windows in CI |
+| Tests | 120+ tests: the shared core (over 90% of its lines covered), garbled-input fuzzing, the real command line, and smoke tests of both builds in CI |
 
 The screenshots on this page are drawn by Fader's own layout code (the
 `preview` example), so they match the app pixel for pixel in layout, with
