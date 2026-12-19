@@ -319,7 +319,7 @@ mod tests {
 
     fn ramp(start: usize, n: usize, ch: usize) -> Vec<f32> {
         (start..start + n)
-            .flat_map(|i| std::iter::repeat(i as f32).take(ch))
+            .flat_map(|i| std::iter::repeat_n(i as f32, ch))
             .collect()
     }
 

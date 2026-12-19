@@ -1,0 +1,107 @@
+//! What each screen shows, as plain data the app fills in.
+
+use super::*;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChannelView {
+    pub name: String,
+    /// Who's in it right now, e.g. "Chrome, Spotify +2" or "Nothing playing".
+    pub detail: String,
+    pub level: f32,
+    pub muted: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct MirrorView {
+    /// The second device's short name, or None when settings don't name one.
+    pub device: Option<String>,
+    pub on: bool,
+    pub level: f32,
+    pub muted: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct MixerView {
+    pub output: String,
+    pub channels: Vec<ChannelView>,
+    pub mirror: MirrorView,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct GroupSummary {
+    pub name: String,
+    /// "Everything else, Windows sounds"
+    pub apps: String,
+    /// "F7  F8  Ctrl+F7"
+    pub keys: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct GroupEditView {
+    pub index: usize,
+    pub name: String,
+    pub editing_name: bool,
+    pub apps: Vec<String>,
+    pub start: Option<f32>,
+    /// Louder, Quieter, Mute.
+    pub keys: [Option<String>; 3],
+    pub recording: Option<KeyKind>,
+    pub error: Option<String>,
+    /// The delete button was pressed once and now asks to be pressed again.
+    pub confirm_delete: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SettingsView {
+    pub start_at_login: bool,
+    /// "Start with Windows", or "Start when you log in" on Linux.
+    pub startup_title: String,
+    pub popup: bool,
+    pub version: String,
+    /// The result of the last export or import.
+    pub message: Option<Notice>,
+    pub updates: UpdatesView,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct UpdatesView {
+    pub auto: bool,
+    /// Where the last check stands, in words.
+    pub status: String,
+    /// The button's label ("Check now", "Update now"), if there's one.
+    pub action: Option<String>,
+    pub error: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Notice {
+    pub text: String,
+    pub error: bool,
+}
+
+/// One choice in a list page.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PickItem {
+    pub label: String,
+    pub detail: String,
+    pub selected: bool,
+}
+
+/// A page with a list to pick one thing from, for places that have no
+/// native popup menu (Linux).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PickerView {
+    pub title: String,
+    pub items: Vec<PickItem>,
+    /// Shown when the list is empty.
+    pub empty: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Screen {
+    Mixer(MixerView),
+    Groups(Vec<GroupSummary>),
+    Group(GroupEditView),
+    Settings(SettingsView),
+    Picker(PickerView),
+}

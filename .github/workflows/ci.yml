@@ -27,6 +27,10 @@ jobs:
           components: rustfmt, clippy
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
+      - name: Docs build without warnings
+        run: cargo doc --no-deps
+        env:
+          RUSTDOCFLAGS: -D warnings
       - run: cargo test
       - run: cargo build --release
       - name: Smoke test the Linux binary
@@ -46,6 +50,43 @@ jobs:
         with:
           name: fader-linux-x64
           path: dist/
+
+  coverage:
+    name: Test coverage
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov
+      # The shared core and the Linux drawing code are what unit tests can
+      # reach; platform glue is covered by the smoke tests instead.
+      - name: Coverage of the shared core
+        run: >
+          cargo llvm-cov --summary-only
+          --ignore-filename-regex '(src/(linux|win)/|src/main\.rs)'
+          --fail-under-lines 90
+
+  oldest-rust:
+    name: Oldest supported Rust (1.87)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.87
+        with:
+          targets: x86_64-pc-windows-gnu
+      - run: cargo check --all-targets
+      - run: cargo check --all-targets --target x86_64-pc-windows-gnu
+
+  dependencies:
+    name: Dependency advisories and licences
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
 
   windows:
     name: Windows build
@@ -97,7 +138,7 @@ jobs:
   # for the newest one, checks the file against latest.json and installs it.
   release:
     name: Release
-    needs: [core-tests, windows]
+    needs: [core-tests, windows, coverage, oldest-rust, dependencies]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:

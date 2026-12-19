@@ -8,7 +8,7 @@ repository = "https://github.com/marcusHamilton/fader"
 keywords = ["audio", "volume", "mixer", "hotkeys", "voicemeeter"]
 categories = ["multimedia::audio"]
 publish = false
-rust-version = "1.80"
+rust-version = "1.87"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
