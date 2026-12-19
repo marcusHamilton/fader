@@ -163,7 +163,7 @@ pub struct GroupEditView {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct SettingsView {
-    pub start_with_windows: bool,
+    pub start_at_login: bool,
     /// "Start with Windows", or "Start when you log in" on Linux.
     pub startup_title: String,
     pub popup: bool,
@@ -378,6 +378,8 @@ fn pct(level: f32) -> String {
 }
 
 pub const DANGER: Color = Color::hex(0xE5484D);
+/// Text and knobs drawn on an accent colour.
+pub const ON_ACCENT: Color = Color::hex(0xFFFFFF);
 
 pub fn layout(screen: &Screen, theme: &Theme, ui: &Interaction, m: &dyn Measure) -> Layout {
     let mut l = Layout {
@@ -697,7 +699,7 @@ fn layout_settings(l: &mut Layout, v: &SettingsView, t: &Theme, ui: &Interaction
         (
             v.startup_title.as_str(),
             "Runs in the background from sign-in",
-            v.start_with_windows,
+            v.start_at_login,
             Hit::StartupSwitch,
         ),
         (
@@ -806,7 +808,7 @@ fn layout_settings(l: &mut Layout, v: &SettingsView, t: &Theme, ui: &Interaction
     });
     l.prims.push(Prim::Text {
         r: Rect::new(card.x + 16.0, card.y + 32.0, card.w - 200.0, 18.0),
-        text: "Groups, keys and devices".into(),
+        text: "One file, any PC".into(),
         size: 12.0,
         bold: false,
         color: t.text2,
@@ -907,7 +909,7 @@ fn layout_settings(l: &mut Layout, v: &SettingsView, t: &Theme, ui: &Interaction
             text: label.clone(),
             size: 12.5,
             bold: true,
-            color: if hov { Color::hex(0xFFFFFF) } else { accent },
+            color: if hov { ON_ACCENT } else { accent },
             align: Align::Center,
         });
         l.hits.push((r, Hit::UpdateAction));
@@ -1063,7 +1065,7 @@ fn layout_groups(
         },
         stroke: None,
     });
-    let fg = if hov { Color::hex(0xFFFFFF) } else { accent };
+    let fg = if hov { ON_ACCENT } else { accent };
     l.prims.push(Prim::Icon {
         icon: Icon::Plus,
         cx: add.x + 18.0,
@@ -1196,14 +1198,14 @@ fn layout_group(l: &mut Layout, g: &GroupEditView, t: &Theme, ui: &Interaction, 
             cx: r.x + 18.0,
             cy: r.center_y(),
             size: 12.0,
-            color: Color::hex(0xFFFFFF),
+            color: ON_ACCENT,
         });
         l.prims.push(Prim::Text {
             r: Rect::new(r.x + 30.0, r.y, r.w - 34.0, r.h),
             text: "Delete group".into(),
             size: 12.5,
             bold: true,
-            color: Color::hex(0xFFFFFF),
+            color: ON_ACCENT,
             align: Align::Left,
         });
         l.hits.push((r, Hit::DeleteGroup));
@@ -1536,7 +1538,7 @@ fn toggle(l: &mut Layout, t: &Theme, ui: &Interaction, r: Rect, on: bool, accent
     });
     let knob_r = if on { 7.0 } else { 6.0 };
     let cx = if on { r.right() - 11.0 } else { r.x + 11.0 };
-    let knob = if on { Color::hex(0xFFFFFF) } else { t.text2 };
+    let knob = if on { ON_ACCENT } else { t.text2 };
     l.prims.push(Prim::Circle {
         cx,
         cy: r.center_y(),
@@ -1614,7 +1616,7 @@ fn slider_card(
             r: mute,
             radius: 8.0,
             fill: if muted {
-                Color::hex(0xE5484D).with_alpha(40)
+                DANGER.with_alpha(40)
             } else {
                 t.border
             },
@@ -1626,7 +1628,7 @@ fn slider_card(
         cx: mute.x + 16.0,
         cy: mute.center_y(),
         size: 15.0,
-        color: if muted { Color::hex(0xE5484D) } else { t.text2 },
+        color: if muted { DANGER } else { t.text2 },
     });
     l.hits.push((mute, Hit::Mute(slot)));
     l.prims.push(Prim::Text {
@@ -1939,7 +1941,7 @@ mod tests {
     #[test]
     fn settings_page() {
         let v = SettingsView {
-            start_with_windows: false,
+            start_at_login: false,
             startup_title: "Start with Windows".into(),
             popup: true,
             version: "Fader 0.1.0".into(),

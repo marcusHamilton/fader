@@ -70,13 +70,14 @@ Habits that keep it there:
 - Every screen is built by `core::view::layout` from a plain `Screen` value.
   No platform draws its own widgets.
 - Width is 360 DIP. Cards are rounded 10, buttons are pills, 12 DIP padding,
-  8 DIP gaps. Use the theme's colours, never literals, except `DANGER`.
+  8 DIP gaps. Use the theme's colours, never literals, except `DANGER`
+  and `ON_ACCENT`.
 - One accent colour per group (`channel_color`), Discord blurple for Discord.
 - Words: plain, short, sentence case. Say what a control does ("Update
   automatically"), not how ("Enable auto-update daemon"). Errors say what
   happened and what to do next.
-- Everything works with the mouse wheel and the keyboard: Esc goes back a
-  page, then closes.
+- The mouse wheel moves the slider under the pointer, and Esc goes back a
+  page, then closes. Keep both working on every screen.
 - Light and dark both have to look right. Run the preview example and look at
   both before you send a UI change.
 
@@ -97,7 +98,11 @@ Habits that keep it there:
 - Updates install only after the size and SHA-256 match `latest.json`, and
   only replace Fader's own program file.
 - The update token is sent only to `api.github.com`, never to the host a
-  download redirects to.
+  download redirects to. Redirects must stay on HTTPS.
+- An imported settings file never changes `[updates]` or `start_at_login`:
+  a shared file must not be able to point Fader at someone else's builds.
+- The command socket and anything Fader writes stay private to the user.
+  [SECURITY.md](SECURITY.md) is the trust model; keep it true.
 - No personal details in code, tests, fixtures, screenshots or commit
   messages. Test fixtures from a real machine get hostnames, user names and
   machine ids stripped.

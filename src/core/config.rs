@@ -14,8 +14,8 @@ pub const DEFAULT_CONFIG: &str = include_str!("../../fader.toml");
 pub struct Config {
     pub step: u8,
     pub osd: bool,
-    /// Start Fader when you sign in to Windows.
-    pub start_with_windows: bool,
+    /// Start Fader in the background when you sign in.
+    pub start_at_login: bool,
     pub channels: Vec<Channel>,
     pub mirror: MirrorConfig,
     pub routes: Vec<Route>,
@@ -94,6 +94,13 @@ pub enum Action {
     Reload,
 }
 
+impl Action {
+    /// Whether holding the key should do it again: volume steps yes, toggles no.
+    pub fn repeats(&self) -> bool {
+        matches!(self, Action::Up(_) | Action::Down(_))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfigError(pub Vec<String>);
 
@@ -108,7 +115,8 @@ impl fmt::Display for ConfigError {
 struct Raw {
     #[serde(default)]
     general: RawGeneral,
-    #[serde(default)]
+    /// `[[group]]`; `[[channel]]` from earlier versions still works.
+    #[serde(default, alias = "group")]
     channel: Vec<RawChannel>,
     #[serde(default)]
     mirror: RawMirror,
@@ -146,15 +154,16 @@ struct RawGeneral {
     step: u8,
     #[serde(default = "yes")]
     osd: bool,
-    #[serde(default)]
-    start_with_windows: bool,
+    /// Start at sign-in. Earlier versions called it `start_with_windows`.
+    #[serde(default, alias = "start_with_windows")]
+    start_at_login: bool,
 }
 impl Default for RawGeneral {
     fn default() -> Self {
         RawGeneral {
             step: default_step(),
             osd: true,
-            start_with_windows: false,
+            start_at_login: false,
         }
     }
 }
@@ -334,6 +343,12 @@ impl Config {
                     continue;
                 }
             };
+            if !hotkey.safe_to_take() {
+                errors.push(format!(
+                    "{hotkey} alone would stop you typing it anywhere while Fader runs. Add Ctrl or Alt, or use an F key"
+                ));
+                continue;
+            }
             if bindings.iter().any(|b: &Binding| b.hotkey == hotkey) {
                 errors.push(format!("{hotkey} is set twice"));
                 continue;
@@ -368,7 +383,7 @@ impl Config {
         Ok(Config {
             step: raw.general.step,
             osd: raw.general.osd,
-            start_with_windows: raw.general.start_with_windows,
+            start_at_login: raw.general.start_at_login,
             channels,
             mirror: MirrorConfig {
                 enabled: raw.mirror.enabled,

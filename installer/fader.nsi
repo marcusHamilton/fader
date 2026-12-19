@@ -124,6 +124,8 @@ Section "un.Fader" UnSecMain
   SectionIn RO
   !insertmacro CloseFader "$INSTDIR"
   Delete "$INSTDIR\fader.exe"
+  Delete "$INSTDIR\fader.old.exe"
+  Delete "$INSTDIR\fader.new.exe"
   Delete "$INSTDIR\fader.ico"
   Delete "$INSTDIR\README.md"
   Delete "$INSTDIR\uninstall.exe"
@@ -139,6 +141,9 @@ Section /o "un.Also remove my settings" UnSecSettings
   Delete "$APPDATA\Fader\fader.backup.toml"
   Delete "$APPDATA\Fader\fader.log"
   Delete "$APPDATA\Fader\fader.old.log"
+  Delete "$APPDATA\Fader\update-token"
+  Delete "$APPDATA\Fader\update-token.txt"
+  Delete "$APPDATA\Fader\routed-apps.txt"
   RMDir "$APPDATA\Fader"
 SectionEnd
 

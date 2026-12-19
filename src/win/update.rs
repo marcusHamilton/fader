@@ -2,17 +2,10 @@
 //! uses the system's proxy settings) and swapping the exe in place.
 
 use crate::core::update::Get;
-use crate::win::util::{data_dir, wide};
+use crate::win::util::wide;
 use std::ffi::c_void;
 use std::path::PathBuf;
 use windows::Win32::Networking::WinHttp::*;
-
-/// The read-only token for a private repository, if one is saved in
-/// `%APPDATA%\Fader\update-token`. It's kept out of the settings file so an
-/// export never carries it.
-pub fn token() -> Option<String> {
-    std::fs::read_to_string(data_dir().join("update-token")).ok()
-}
 
 struct Handle(*mut c_void);
 impl Drop for Handle {
@@ -253,9 +246,15 @@ pub fn note_version(version: &str) {
             Some(&mut len),
         )
         .is_ok();
-        let here = String::from_utf16_lossy(&buf[..(len as usize / 2)]);
-        let here = here.trim_end_matches('\0');
-        if ok && std::path::Path::new(here) == exe_dir {
+        // Only read the value when the call worked: on failure `len` can be
+        // the size it would need, which is bigger than the buffer.
+        let here = ok.then(|| {
+            let n = (len as usize / 2).min(buf.len());
+            String::from_utf16_lossy(&buf[..n])
+                .trim_end_matches('\0')
+                .to_string()
+        });
+        if here.is_some_and(|h| std::path::Path::new(&h) == exe_dir) {
             let v = wide(version);
             let bytes = std::slice::from_raw_parts(v.as_ptr() as *const u8, v.len() * 2);
             let _ = RegSetValueExW(

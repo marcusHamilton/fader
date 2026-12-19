@@ -1,4 +1,5 @@
 //! Everything that doesn't touch the OS, so it builds and tests anywhere.
+pub mod cli;
 pub mod config;
 pub mod controller;
 pub mod devices;
@@ -7,5 +8,6 @@ pub mod edit;
 pub mod hotkey;
 pub mod mixer;
 pub mod screens;
+pub mod settings;
 pub mod update;
 pub mod view;

@@ -52,7 +52,7 @@ impl X11 {
         let setup = conn.setup();
         let (min, max) = (setup.min_keycode, setup.max_keycode);
         let reply = conn
-            .get_keyboard_mapping(min, max - min + 1)
+            .get_keyboard_mapping(min, max.saturating_sub(min).saturating_add(1))
             .ok()?
             .reply()
             .ok()?;
@@ -140,15 +140,23 @@ impl X11 {
         })
     }
 
-    /// Calls `on_press(keycode, state)` for each grabbed key press, on its own thread.
-    pub fn listen(&self, on_press: impl Fn(u8, u16) + Send + 'static) {
+    /// Calls `on_press(keycode, state, repeat)` for each grabbed key press, on
+    /// its own thread. `repeat` is true for the presses X sends while a key is
+    /// held: those come right after a release with the same time stamp.
+    pub fn listen(&self, on_press: impl Fn(u8, u16, bool) + Send + 'static) {
         let conn = self.conn.clone();
         std::thread::Builder::new()
             .name("fader-keys".into())
             .spawn(move || {
+                let mut released: Option<(u8, u32)> = None;
                 while let Ok(ev) = conn.wait_for_event() {
-                    if let Event::KeyPress(k) = ev {
-                        on_press(k.detail, u16::from(k.state));
+                    match ev {
+                        Event::KeyRelease(k) => released = Some((k.detail, k.time)),
+                        Event::KeyPress(k) => {
+                            let repeat = released == Some((k.detail, k.time));
+                            on_press(k.detail, u16::from(k.state), repeat);
+                        }
+                        _ => {}
                     }
                 }
             })

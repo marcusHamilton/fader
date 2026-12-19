@@ -1,24 +1,30 @@
 //! Fetching and installing updates on Linux: curl for HTTPS (on nearly every
 //! system already) and an atomic swap of the program file.
 
-use crate::core::update::Get;
+use crate::core::update::{self, Get};
 use crate::linux::util;
 use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::PathBuf;
 use std::process::Command;
 
-/// The read-only token for a private repository, if one is saved in
-/// `~/.config/fader/update-token`. It's kept out of the settings file so an
-/// export never carries it.
-pub fn token() -> Option<String> {
-    std::fs::read_to_string(util::config_dir().join("update-token")).ok()
+/// One GET, following redirects through `core::update::follow` so the token
+/// is only ever sent to GitHub's API. Headers go through a private temporary
+/// file so the token never shows in the process list.
+pub fn fetch(g: &Get) -> Result<(u32, Vec<u8>), String> {
+    let mut g = g.clone();
+    for _ in 0..5 {
+        match get_once(&g)? {
+            (status, _, Some(location)) if (300..400).contains(&status) => {
+                g = update::follow(&g, &location)?;
+            }
+            (status, body, _) => return Ok((status, body)),
+        }
+    }
+    Err("Too many redirects from GitHub.".into())
 }
 
-/// One GET. Headers go through a private temporary file so the token never
-/// shows in the process list, and curl doesn't pass it on when GitHub
-/// redirects the download to its file host.
-pub fn fetch(g: &Get) -> Result<(u32, Vec<u8>), String> {
+fn get_once(g: &Get) -> Result<(u32, Vec<u8>, Option<String>), String> {
     let dir = util::state_dir();
     let stamp = format!("{}-{:?}", std::process::id(), std::thread::current().id())
         .replace(|c: char| !c.is_ascii_alphanumeric() && c != '-', "");
@@ -28,23 +34,30 @@ pub fn fetch(g: &Get) -> Result<(u32, Vec<u8>), String> {
         let _ = std::fs::remove_file(&headers);
         let _ = std::fs::remove_file(&body);
     };
-    let mut f = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(true)
-        .write(true)
-        .mode(0o600)
-        .open(&headers)
-        .map_err(|e| e.to_string())?;
-    for (k, v) in &g.headers {
-        writeln!(f, "{k}: {v}").map_err(|e| e.to_string())?;
+    let write_headers = || -> std::io::Result<()> {
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .mode(0o600)
+            .open(&headers)?;
+        for (k, v) in &g.headers {
+            writeln!(f, "{k}: {v}")?;
+        }
+        Ok(())
+    };
+    if let Err(e) = write_headers() {
+        cleanup();
+        return Err(e.to_string());
     }
-    drop(f);
     let out = Command::new("curl")
-        .args(["-sS", "-L", "--proto", "=https", "--max-time", "300", "-H"])
+        .args(["-sS", "--proto", "=https", "--max-time", "300"])
+        .args(["--max-filesize", &update::MAX_DOWNLOAD.to_string()])
+        .arg("-H")
         .arg(format!("@{}", headers.display()))
         .arg("-o")
         .arg(&body)
-        .args(["-w", "%{http_code}"])
+        .args(["-w", "%{http_code} %{redirect_url}"])
         .arg(&g.url)
         .output();
     let result = match out {
@@ -56,11 +69,15 @@ pub fn fetch(g: &Get) -> Result<(u32, Vec<u8>), String> {
             String::from_utf8_lossy(&o.stderr).trim()
         )),
         Ok(o) => {
-            let status = String::from_utf8_lossy(&o.stdout)
-                .trim()
-                .parse()
-                .unwrap_or(0);
-            Ok((status, std::fs::read(&body).unwrap_or_default()))
+            let w = String::from_utf8_lossy(&o.stdout).to_string();
+            let mut parts = w.trim().splitn(2, ' ');
+            let status = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+            let location = parts
+                .next()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .map(str::to_string);
+            Ok((status, std::fs::read(&body).unwrap_or_default(), location))
         }
     };
     cleanup();

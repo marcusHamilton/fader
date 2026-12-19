@@ -2,7 +2,12 @@
 name = "fader"
 version = "0.1.0"
 edition = "2021"
-description = "Lightweight per-app volume, hotkeys and dual output for Windows. A small Voicemeeter alternative with no driver."
+description = "Lightweight per-app volume groups, hotkeys and dual output for Windows and Linux. A small Voicemeeter alternative with no driver."
+readme = "README.md"
+repository = "https://github.com/marcusHamilton/fader"
+keywords = ["audio", "volume", "mixer", "hotkeys", "voicemeeter"]
+categories = ["multimedia::audio"]
+publish = false
 rust-version = "1.80"
 
 [dependencies]
@@ -60,10 +65,14 @@ strip = true
 
 # The Linux window and the PNG preview draw with these.
 [target.'cfg(not(windows))'.dependencies]
-tiny-skia = "0.11"
+tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
 fontdue = "0.9"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 winit = { version = "0.30", default-features = false, features = ["x11", "wayland", "wayland-dlopen", "rwh_06"] }
 softbuffer = { version = "0.4", default-features = false, features = ["x11", "x11-dlopen", "wayland", "wayland-dlopen"] }
 x11rb = "0.13"
+
+# Only the PNG preview example saves images.
+[target.'cfg(not(windows))'.dev-dependencies]
+tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd", "png-format"] }

@@ -46,6 +46,9 @@ chmod +x fader
 ./fader quit
 ```
 
+There's no tray icon on Linux: running `fader` again, or `fader open`, brings
+the window back, and closing it leaves Fader running.
+
 Settings: `~/.config/fader/fader.toml`. Log: `~/.local/state/fader/fader.log`.
 **Start when you log in** (on the Settings page) adds
 `~/.config/autostart/fader.desktop`, which starts it with `--background`.
@@ -61,7 +64,8 @@ fader do "down Everything; up Discord"
 fader do mirror
 ```
 
-The "window in front" group needs X11 to know which window is in front.
+The "window in front" group needs X11 to know which window is in front. The
+window follows GNOME's light or dark style; on other desktops it's dark.
 
 Export and import use your desktop's file dialog (zenity or kdialog). Without
 either, export saves to `~/fader-settings.toml` and import reads from there.
@@ -135,7 +139,8 @@ what's playing and which group each app is in.
 
 **Settings > Export** saves your groups, hotkeys and devices to one file.
 **Import** on another computer (Windows or Linux) checks the file first, then
-uses it, keeping the settings it replaces as `fader.backup.toml`. From a
+uses it, keeping the settings it replaces as `fader.backup.toml`. An import
+never changes where updates come from or whether Fader starts at login. From a
 terminal: `fader --export my-setup.toml` and `fader --import my-setup.toml`.
 
 ## Updates
@@ -154,11 +159,14 @@ token. Create a fine-grained personal access token at GitHub > Settings >
 Developer settings, limited to this one repository with **Contents:
 Read-only**, and save it as a plain text file:
 
-- Windows: `%APPDATA%\Fader\update-token`
+- Windows: `%APPDATA%\Fader\update-token` (`update-token.txt` from Notepad works too)
 - Linux: `~/.config/fader/update-token`
 
 The token never goes into `fader.toml`, so exports don't carry it. To update
 from a fork instead, set `repo = "you/fader"` under `[updates]`.
+
+[SECURITY.md](SECURITY.md) says what the update check protects against and
+what it doesn't.
 
 Builds you make yourself say "local build" and don't check unless you set
 `repo`.

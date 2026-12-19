@@ -282,9 +282,7 @@ impl Controller {
             Some(Hit::Import) => cmds.push(UiCmd::Import),
             Some(Hit::StartupSwitch) => {
                 if let Some(Screen::Settings(v)) = &self.screen {
-                    cmds.push(UiCmd::Edit(Edit::SetStartWithWindows(
-                        !v.start_with_windows,
-                    )));
+                    cmds.push(UiCmd::Edit(Edit::SetStartAtLogin(!v.start_at_login)));
                 }
             }
             Some(Hit::UpdateAction) => cmds.push(UiCmd::UpdateAction),

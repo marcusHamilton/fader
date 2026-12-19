@@ -131,6 +131,19 @@ pub fn source(config_repo: &str, token: Option<String>) -> Option<Source> {
     })
 }
 
+/// Reads the read-only token for a private repository from `dir`, from a file
+/// called `update-token` (or `update-token.txt`, as Notepad may save it).
+/// Kept out of the settings file so an export never carries it.
+pub fn read_token(dir: &std::path::Path) -> Option<String> {
+    let text = ["update-token", "update-token.txt"]
+        .iter()
+        .find_map(|n| std::fs::read_to_string(dir.join(n)).ok())?;
+    let t = text.trim_start_matches('\u{feff}').trim();
+    let ok =
+        !t.is_empty() && t.len() <= 255 && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    ok.then(|| t.to_string())
+}
+
 /// How often to look for a new version, and how long after starting.
 pub const CHECK_EVERY: std::time::Duration = std::time::Duration::from_secs(6 * 3600);
 pub const FIRST_CHECK: std::time::Duration = std::time::Duration::from_secs(60);
@@ -194,6 +207,35 @@ pub fn http_problem(status: u32, private_hint: bool) -> String {
         _ => format!("GitHub answered with an error ({status}). Try again later."),
     }
 }
+
+fn host_of(url: &str) -> Option<&str> {
+    let rest = url.strip_prefix("https://")?;
+    let host = rest.split(['/', '?', '#']).next()?;
+    (!host.is_empty() && !host.contains(['@', ':'])).then_some(host)
+}
+
+/// The request for a redirect GitHub answered with. Only HTTPS is followed,
+/// and the token is dropped when the redirect leaves the host it was for,
+/// so file hosts never see it. Both platforms follow redirects through this.
+pub fn follow(g: &Get, location: &str) -> Result<Get, String> {
+    let from = host_of(&g.url).ok_or("The update address isn't valid.")?;
+    let url = if location.starts_with('/') && !location.starts_with("//") {
+        format!("https://{from}{location}")
+    } else {
+        location.to_string()
+    };
+    let to = host_of(&url).ok_or("GitHub redirected the update somewhere that isn't HTTPS.")?;
+    let headers = g
+        .headers
+        .iter()
+        .filter(|(k, _)| to.eq_ignore_ascii_case(from) || !k.eq_ignore_ascii_case("Authorization"))
+        .cloned()
+        .collect();
+    Ok(Get { url, headers })
+}
+
+/// The most a release file may be; anything bigger isn't Fader.
+pub const MAX_DOWNLOAD: u64 = 64 * 1024 * 1024;
 
 /// One HTTP GET done by the platform: status code and body, following
 /// redirects without sending the token on to another host.
@@ -268,6 +310,109 @@ impl Status {
             Status::Idle | Status::UpToDate | Status::Failed(_) => Some("Check now"),
             Status::Available(_) => Some("Update now"),
             Status::Checking | Status::Installing | Status::Off => None,
+        }
+    }
+}
+
+/// When to check, and what to do with each result. The platforms run the
+/// network and file work on a thread and feed the results back in here.
+#[derive(Debug)]
+pub struct Updater {
+    pub status: Status,
+    next_check: std::time::Instant,
+}
+
+impl Default for Updater {
+    fn default() -> Self {
+        Updater {
+            status: Status::Idle,
+            next_check: std::time::Instant::now() + FIRST_CHECK,
+        }
+    }
+}
+
+/// What the platform should do next.
+#[derive(Debug, PartialEq)]
+pub enum Next {
+    Nothing,
+    /// Check, using this source.
+    Check(Source),
+    /// Download, check and install this release.
+    Install(Source, Box<Manifest>),
+}
+
+impl Updater {
+    fn busy(&self) -> bool {
+        matches!(self.status, Status::Checking | Status::Installing)
+    }
+
+    /// Called from the regular poll: starts a check when one is due.
+    pub fn poll(&mut self, src: Option<Source>) -> Next {
+        let now = std::time::Instant::now();
+        if now < self.next_check {
+            return Next::Nothing;
+        }
+        self.next_check = now + CHECK_EVERY;
+        self.check(src)
+    }
+
+    /// Check now (the Settings button, or a scheduled check).
+    pub fn check(&mut self, src: Option<Source>) -> Next {
+        if self.busy() {
+            return Next::Nothing;
+        }
+        match src {
+            None => {
+                self.status = Status::Off;
+                Next::Nothing
+            }
+            Some(s) => {
+                self.status = Status::Checking;
+                Next::Check(s)
+            }
+        }
+    }
+
+    /// The Settings button: install what was found, otherwise check.
+    pub fn press(&mut self, src: Option<Source>) -> Next {
+        match (std::mem::take(&mut self.status), src) {
+            (Status::Available(m), Some(s)) => {
+                self.status = Status::Installing;
+                Next::Install(s, Box::new(m))
+            }
+            (other, src) => {
+                self.status = other;
+                self.check(src)
+            }
+        }
+    }
+
+    pub fn checked(
+        &mut self,
+        r: Result<Option<Manifest>, String>,
+        auto: bool,
+        src: Option<Source>,
+    ) -> Next {
+        match (r, src) {
+            (Ok(None), _) => self.status = Status::UpToDate,
+            (Ok(Some(m)), Some(s)) if auto => {
+                self.status = Status::Installing;
+                return Next::Install(s, Box::new(m));
+            }
+            (Ok(Some(m)), _) => self.status = Status::Available(m),
+            (Err(e), _) => self.status = Status::Failed(e),
+        }
+        Next::Nothing
+    }
+
+    /// The install finished. On success the platform restarts Fader.
+    pub fn installed<T>(&mut self, r: Result<T, String>) -> Option<T> {
+        match r {
+            Ok(t) => Some(t),
+            Err(e) => {
+                self.status = Status::Failed(e);
+                None
+            }
         }
     }
 }
@@ -378,7 +523,74 @@ mod tests {
     }
 
     #[test]
-    fn status_words() {
+    fn updater_checks_on_schedule_and_installs_when_auto() {
+        let src = || {
+            Some(Source {
+                repo: "a/b".into(),
+                token: None,
+            })
+        };
+        let mut u = Updater::default();
+        assert_eq!(
+            u.poll(src()),
+            Next::Nothing,
+            "not before the first check is due"
+        );
+        assert!(matches!(u.check(src()), Next::Check(_)));
+        assert_eq!(u.check(src()), Next::Nothing, "one check at a time");
+        let m = Manifest::parse(MANIFEST).unwrap();
+        assert!(matches!(
+            u.checked(Ok(Some(m.clone())), true, src()),
+            Next::Install(..)
+        ));
+        assert_eq!(u.status, Status::Installing);
+        assert_eq!(u.installed::<()>(Err("disk full".into())), None);
+        assert_eq!(u.status, Status::Failed("disk full".into()));
+
+        let mut u = Updater::default();
+        u.check(src());
+        assert_eq!(u.checked(Ok(Some(m)), false, src()), Next::Nothing);
+        assert!(
+            matches!(u.press(src()), Next::Install(..)),
+            "Update now installs"
+        );
+        let mut u = Updater::default();
+        assert_eq!(u.check(None), Next::Nothing);
+        assert_eq!(u.status, Status::Off);
+    }
+
+    #[test]
+    fn redirects_drop_the_token_when_leaving_github() {
+        let g = Source {
+            repo: "a/b".into(),
+            token: Some("tok".into()),
+        }
+        .asset_download(1);
+        let same = follow(&g, "/repos/a/b/releases/assets/2").unwrap();
+        assert!(same.url.starts_with("https://api.github.com/"));
+        assert!(same.headers.iter().any(|(k, _)| k == "Authorization"));
+        let away = follow(&g, "https://objects.githubusercontent.com/x?sig=1").unwrap();
+        assert!(!away.headers.iter().any(|(k, _)| k == "Authorization"));
+        assert!(away.headers.iter().any(|(k, _)| k == "Accept"));
+        assert!(follow(&g, "http://evil.example/").is_err());
+        assert!(follow(&g, "//evil.example/").is_err());
+        assert!(follow(&g, "https://user@evil.example/").is_err());
+    }
+
+    #[test]
+    fn token_files_are_read_carefully() {
+        let d = std::env::temp_dir().join(format!("fader-token-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        assert_eq!(read_token(&d), None);
+        std::fs::write(d.join("update-token.txt"), "\u{feff}github_pat_ABC_123\r\n").unwrap();
+        assert_eq!(read_token(&d).as_deref(), Some("github_pat_ABC_123"));
+        std::fs::write(d.join("update-token"), "abc\nX-Evil: 1").unwrap();
+        assert_eq!(read_token(&d), None, "nothing that could add a header");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn settings_page_says_where_updates_stand() {
         assert_eq!(Status::Idle.action(), Some("Check now"));
         assert_eq!(Status::Checking.action(), None);
         let m = Manifest::parse(MANIFEST).unwrap();

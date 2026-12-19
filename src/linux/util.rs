@@ -1,6 +1,7 @@
 //! Where Fader keeps things on Linux, and the log.
 use std::fs::{self, OpenOptions};
 use std::io::Write;
+use std::os::unix::fs::DirBuilderExt;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -74,9 +75,21 @@ fn autostart_file() -> PathBuf {
 
 /// The desktop entry that starts Fader when you log in.
 pub fn autostart_entry(exe: &str) -> String {
+    // The desktop entry spec: quote the path, escape \\ " ` $ inside the
+    // quotes, and write % as %%.
+    let mut quoted = String::new();
+    for c in exe.chars() {
+        match c {
+            '"' | '`' | '$' | '\\' => {
+                quoted.push('\\');
+                quoted.push(c);
+            }
+            '%' => quoted.push_str("%%"),
+            _ => quoted.push(c),
+        }
+    }
     format!(
-        "[Desktop Entry]\nType=Application\nName=Fader\nComment=Per-app volume, hotkeys and dual output\nExec=\"{}\" --background\nIcon=audio-volume-high\nTerminal=false\nX-GNOME-Autostart-enabled=true\n",
-        exe.replace('"', "\\\"")
+        "[Desktop Entry]\nType=Application\nName=Fader\nComment=Per-app volume, hotkeys and dual output\nExec=\"{quoted}\" --background\nIcon=audio-volume-high\nTerminal=false\nX-GNOME-Autostart-enabled=true\n"
     )
 }
 
@@ -96,19 +109,19 @@ pub fn set_startup(on: bool) {
     }
 }
 
-/// The command socket: `$XDG_RUNTIME_DIR/fader.sock`.
+/// The command socket: `$XDG_RUNTIME_DIR/fader.sock`, or without that, in a
+/// folder of our own under /tmp that only we can open.
 pub fn socket_path() -> PathBuf {
-    match std::env::var_os("XDG_RUNTIME_DIR")
+    if let Some(d) = std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
         .filter(|p| p.is_dir())
     {
-        Some(d) => d.join("fader.sock"),
-        None => std::env::temp_dir().join(format!("fader-{}.sock", user_name())),
+        return d.join("fader.sock");
     }
-}
-
-fn user_name() -> String {
-    std::env::var("USER").unwrap_or_else(|_| "user".into())
+    let user = std::env::var("USER").unwrap_or_else(|_| "user".into());
+    let dir = std::env::temp_dir().join(format!("fader-{user}"));
+    let _ = fs::DirBuilder::new().mode(0o700).create(&dir);
+    dir.join("fader.sock")
 }
 
 #[cfg(test)]
@@ -120,5 +133,7 @@ mod tests {
         let e = autostart_entry("/home/me/My Apps/fader");
         assert!(e.contains("Exec=\"/home/me/My Apps/fader\" --background\n"));
         assert!(e.starts_with("[Desktop Entry]\nType=Application"));
+        let odd = autostart_entry("/opt/100% $HOME/fader");
+        assert!(odd.contains("Exec=\"/opt/100%% \\$HOME/fader\" --background"));
     }
 }

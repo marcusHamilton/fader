@@ -34,10 +34,13 @@ pub fn next_in_cycle<'a>(
     cycle: &[String],
     default_id: Option<&str>,
 ) -> Option<&'a DeviceInfo> {
-    let resolved: Vec<&DeviceInfo> = cycle
-        .iter()
-        .filter_map(|c| pick_device(devices, c, None))
-        .collect();
+    let mut resolved: Vec<&DeviceInfo> = Vec::new();
+    for d in cycle.iter().filter_map(|c| pick_device(devices, c, None)) {
+        // Two names for the same device would leave "next" stuck on it.
+        if !resolved.iter().any(|r| r.id == d.id) {
+            resolved.push(d);
+        }
+    }
     if resolved.is_empty() {
         return None;
     }
@@ -56,6 +59,19 @@ pub fn per_app_device_id(endpoint_id: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn next_skips_names_for_the_same_device() {
+        let d = devs();
+        let cycle = vec![
+            "Speakers".to_string(),
+            "speak".to_string(),
+            d[0].name.clone(),
+        ];
+        let first = next_in_cycle(&d, &cycle, None).unwrap().id.clone();
+        let second = next_in_cycle(&d, &cycle, Some(&first)).unwrap().id.clone();
+        assert_ne!(first, second);
+    }
 
     fn devs() -> Vec<DeviceInfo> {
         vec![

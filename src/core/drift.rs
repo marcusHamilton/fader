@@ -49,6 +49,69 @@ impl SyncPlan {
     }
 }
 
+/// How long without a real gap before the buffer gives back 1 ms.
+pub const SHRINK_AFTER_MS: u64 = 30_000;
+/// A gap only counts when audio was arriving this recently. When nothing
+/// plays, Windows sends no audio at all, and that silence isn't a problem
+/// the buffer should grow for.
+pub const ACTIVE_WITHIN_MS: u64 = 100;
+
+/// Decides how much the buffer keeps: a little more after a real gap, and
+/// back down 1 ms at a time once things have been calm, so the delay never
+/// creeps up over a long session.
+#[derive(Debug, Clone)]
+pub struct Slack {
+    plan: SyncPlan,
+    rate: u32,
+    target: usize,
+    calm_since_ms: u64,
+}
+
+impl Slack {
+    pub fn new(plan: SyncPlan, rate: u32) -> Slack {
+        Slack {
+            plan,
+            rate,
+            target: plan.ring_target,
+            calm_since_ms: 0,
+        }
+    }
+
+    pub fn target(&self) -> usize {
+        self.target
+    }
+
+    /// The buffer ran dry at `now_ms`; `last_audio_ms` is when audio last
+    /// arrived. Returns the new target if it changed.
+    pub fn on_gap(&mut self, now_ms: u64, last_audio_ms: u64) -> Option<usize> {
+        if now_ms.saturating_sub(last_audio_ms) > ACTIVE_WITHIN_MS {
+            return None; // nothing was playing
+        }
+        self.calm_since_ms = now_ms;
+        let next = self.plan.after_gap(self.target, self.rate);
+        (next != self.target).then(|| {
+            self.target = next;
+            next
+        })
+    }
+
+    /// Called regularly. Returns a smaller target after a calm stretch.
+    pub fn on_tick(&mut self, now_ms: u64) -> Option<usize> {
+        if self.target <= self.plan.ring_target
+            || now_ms.saturating_sub(self.calm_since_ms) < SHRINK_AFTER_MS
+        {
+            return None;
+        }
+        self.calm_since_ms = now_ms;
+        let one_ms = (self.rate as usize / 1000).max(1);
+        self.target = self
+            .target
+            .saturating_sub(one_ms)
+            .max(self.plan.ring_target);
+        Some(self.target)
+    }
+}
+
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct DriftStats {
     pub underruns: u64,
@@ -110,18 +173,11 @@ impl DriftBuffer {
         self.primed
     }
 
-    /// Changes how much audio to keep buffered, growing the room if needed.
+    /// Changes how much audio to keep buffered. The room was set when the
+    /// buffer was made, so this never allocates (safe on the audio thread);
+    /// a target past half the room is held there.
     pub fn set_target(&mut self, target: usize) {
-        let target = target.max(4);
-        if target * 2 > self.cap {
-            // Rare (only after repeated gaps): start over with more room.
-            *self = DriftBuffer {
-                stats: self.stats,
-                ..DriftBuffer::new(self.ch, target, target * 8)
-            };
-        } else {
-            self.target = target;
-        }
+        self.target = target.max(4).min(self.cap / 2);
     }
 
     pub fn reset(&mut self) {
@@ -240,6 +296,26 @@ impl DriftBuffer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slack_grows_on_real_gaps_and_shrinks_when_calm() {
+        let plan = sync_plan(48_000, 480, 240);
+        let mut s = Slack::new(plan, 48_000);
+        let base = s.target();
+        assert_eq!(
+            s.on_gap(10_000, 9_990),
+            Some(base + 48),
+            "a gap while playing"
+        );
+        assert_eq!(s.on_gap(20_000, 15_000), None, "silence isn't a gap");
+        assert_eq!(s.on_tick(30_000), None, "not calm for long enough yet");
+        assert_eq!(
+            s.on_tick(40_001),
+            Some(base),
+            "back down after a calm stretch"
+        );
+        assert_eq!(s.on_tick(90_000), None, "never below the plan");
+    }
 
     fn ramp(start: usize, n: usize, ch: usize) -> Vec<f32> {
         (start..start + n)
@@ -452,14 +528,12 @@ mod tests {
     }
 
     #[test]
-    fn set_target_grows_room_when_needed() {
+    fn set_target_stays_within_the_room() {
         let mut b = DriftBuffer::new(2, 10, 40);
         b.set_target(15);
         assert_eq!(b.target(), 15);
         b.set_target(100);
-        assert_eq!(b.target(), 100);
-        b.push(&vec![0.5; 2 * 150]);
-        assert_eq!(b.stats.overflows, 0, "room grew with the target");
+        assert_eq!(b.target(), 20, "held at half the room, never reallocated");
     }
 
     #[test]

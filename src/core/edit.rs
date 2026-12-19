@@ -38,7 +38,7 @@ pub enum Edit {
     SetStartLevel(usize, Option<u8>),
     SetKey(usize, KeyKind, Option<Hotkey>),
     Delete(usize),
-    SetStartWithWindows(bool),
+    SetStartAtLogin(bool),
     SetPopup(bool),
     SetAutoUpdate(bool),
 }
@@ -232,8 +232,8 @@ impl Config {
                 self.refresh_texts();
                 Ok(Some(c))
             }
-            Edit::SetStartWithWindows(on) => {
-                self.start_with_windows = on;
+            Edit::SetStartAtLogin(on) => {
+                self.start_at_login = on;
                 Ok(None)
             }
             Edit::SetPopup(on) => {
@@ -247,7 +247,11 @@ impl Config {
             Edit::Delete(c) => {
                 check(self, c)?;
                 let touches = |a: &Action| matches!(a, Action::Up(Target::Channel(x)) | Action::Down(Target::Channel(x)) | Action::ToggleMute(Target::Channel(x)) | Action::Set(Target::Channel(x), _) if *x == c);
-                self.bindings.retain(|b| !b.actions.iter().any(touches));
+                // A key that also does other things keeps doing those.
+                for b in &mut self.bindings {
+                    b.actions.retain(|a| !touches(a));
+                }
+                self.bindings.retain(|b| !b.actions.is_empty());
                 for b in &mut self.bindings {
                     for a in &mut b.actions {
                         let t = match a {
@@ -283,14 +287,14 @@ impl Config {
     pub fn to_toml(&self) -> String {
         let mut o = String::new();
         o.push_str("# Fader settings. Saved by Fader's group editor; you can still edit this\n");
-        o.push_str("# by hand (see README.md for every option), then use Reload settings.\n\n");
+        o.push_str("# by hand (SETUP.md explains every option), then reload the settings.\n\n");
         o.push_str(&format!(
-            "[general]\nstep = {}\nosd = {}\nstart_with_windows = {}\n",
-            self.step, self.osd, self.start_with_windows
+            "[general]\nstep = {}\nosd = {}\nstart_at_login = {}\n",
+            self.step, self.osd, self.start_at_login
         ));
         for c in &self.channels {
             o.push_str(&format!(
-                "\n[[channel]]\nname = {}\napps = {}\n",
+                "\n[[group]]\nname = {}\napps = {}\n",
                 q(&c.name),
                 list(c.apps.iter().map(rule_text))
             ));
@@ -377,9 +381,10 @@ mod tests {
         assert_eq!(a.routes, b.routes);
         assert_eq!(a.outputs, b.outputs);
         assert_eq!(
-            (a.step, a.osd, a.start_with_windows),
-            (b.step, b.osd, b.start_with_windows)
+            (a.step, a.osd, a.start_at_login),
+            (b.step, b.osd, b.start_at_login)
         );
+        assert_eq!(a.updates, b.updates);
         let mut ka: Vec<_> = a
             .bindings
             .iter()
@@ -494,12 +499,20 @@ mod tests {
         .unwrap();
         c.apply(Edit::Delete(0)).unwrap();
         assert_eq!(c.channels[0].name, "Discord");
-        assert_eq!(
-            c.key_for(0, KeyKind::Louder),
-            Hotkey::parse("Shift+F8").ok()
-        );
+        let shift_f8 = c
+            .bindings
+            .iter()
+            .find(|b| b.hotkey == Hotkey::parse("Shift+F8").unwrap())
+            .unwrap();
+        assert_eq!(shift_f8.text, "up Discord", "renumbered to the new index");
         assert_eq!(c.key_for(g - 1, KeyKind::Mute), Hotkey::parse("F9").ok());
         assert!(c.bindings.iter().all(|b| !b.text.contains("Everything")));
+        let both = c
+            .bindings
+            .iter()
+            .find(|b| b.hotkey == Hotkey::parse("Ctrl+Alt+Left").unwrap())
+            .expect("a key that did two things keeps the other one");
+        assert_eq!(both.text, "up Discord");
         let back = Config::parse(&c.to_toml()).unwrap();
         same(&c, &back);
         assert!(c.apply(Edit::Delete(9)).is_err());
@@ -508,15 +521,15 @@ mod tests {
     #[test]
     fn general_settings_save() {
         let mut c = cfg();
-        assert!(!c.start_with_windows, "off until you turn it on");
-        c.apply(Edit::SetStartWithWindows(true)).unwrap();
+        assert!(!c.start_at_login, "off until you turn it on");
+        c.apply(Edit::SetStartAtLogin(true)).unwrap();
         c.apply(Edit::SetPopup(false)).unwrap();
         c.apply(Edit::SetAutoUpdate(false)).unwrap();
         c.updates.repo = "someone/fader".into();
         let back = Config::parse(&c.to_toml()).unwrap();
         assert!(!back.updates.auto);
         assert_eq!(back.updates.repo, "someone/fader");
-        assert!(back.start_with_windows);
+        assert!(back.start_at_login);
         assert!(!back.osd);
     }
 
@@ -539,7 +552,7 @@ mod tests {
     }
 
     #[test]
-    fn labels() {
+    fn rules_read_as_plain_words() {
         assert_eq!(rule_label(&AppRule::Other), "Everything else");
         assert_eq!(rule_label(&AppRule::Exe("spotify".into())), "Spotify");
     }

@@ -1,0 +1,52 @@
+# Security
+
+Fader is a small desktop program, but it updates itself and listens for
+commands, so here is exactly what it trusts and why.
+
+## What Fader touches
+
+- **Audio settings only.** It changes per-app volume and mute the same way the
+  Windows volume mixer or `pactl` does, and on Windows can set an app's output
+  device. It never reads or records audio, except that dual output on Windows
+  copies what's playing to the second device in memory.
+- **No telemetry.** The only network traffic is the update check.
+- **Local commands.** On Linux, `fader do …` talks to the running Fader over a
+  Unix socket that only your user can open (mode 0600, in your runtime
+  directory or a private `/tmp/fader-$USER` folder). On Windows, commands go
+  through window messages to Fader's own hidden window, so only programs in
+  your session can send them.
+
+## How updates are checked
+
+Every push to `main` that passes CI becomes a GitHub release with a
+`latest.json` listing each file's size and SHA-256. Fader downloads over HTTPS
+only, refuses files over 64 MB, and installs a file only when its size and
+hash match the manifest. The new file replaces the old one in a single step,
+so a failed update leaves the working version in place.
+
+**What this protects against:** broken or cut-off downloads, a file swapped on
+the way to you, and redirects to anything but HTTPS. When a download is
+redirected to another host, the update token is not sent along.
+
+**What it doesn't:** the manifest and the files come from the same GitHub
+release, so anyone who could publish a release on the repository could ship an
+update. Builds aren't code-signed yet, which is also why Windows SmartScreen
+warns on first run. Signing releases (and checking that signature before
+installing) is the planned next step. Until then, keep **Update
+automatically** off if that matters to you and update by hand.
+
+Importing a settings file never changes where updates come from or whether
+Fader starts at login.
+
+## The update token
+
+Only needed while the repository is private. It lives in its own file
+(`update-token`, never in `fader.toml`, so exports don't carry it), is sent
+only to `api.github.com`, and should be a fine-grained token with
+**Contents: Read-only** on this one repository.
+
+## Reporting a problem
+
+Please report security problems privately through GitHub's **Report a
+vulnerability** button on the repository's Security tab rather than in a
+public issue.

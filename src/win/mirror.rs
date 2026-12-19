@@ -2,7 +2,7 @@
 //! same thing screen recorders use) and plays it on a second device, through
 //! the drift buffer so the two cards' clocks can't pull them apart.
 
-use crate::core::drift::{sync_plan, DriftBuffer};
+use crate::core::drift::{sync_plan, DriftBuffer, Slack};
 use crate::win::audio::{device_by_id, enumerator};
 use crate::win::util::{log, wide};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -73,10 +73,17 @@ impl Mirror {
             status: Mutex::new("starting".into()),
         });
         let (s, f, t) = (shared.clone(), from_id.clone(), to_id.clone());
-        let thread = std::thread::Builder::new()
+        let thread = match std::thread::Builder::new()
             .name("fader-mirror".into())
             .spawn(move || worker(s, f, t))
-            .ok();
+        {
+            Ok(t) => Some(t),
+            Err(e) => {
+                shared.set_status(format!("couldn't start: {e}"));
+                shared.failed.store(true, Ordering::Relaxed);
+                None
+            }
+        };
         Mirror {
             shared,
             thread,
@@ -205,10 +212,16 @@ fn run_once(shared: &MirrorShared, from: &str, to: &str) -> windows::core::Resul
 
         let plan = sync_plan(rate, capture_period, render_period);
         let queue = plan.render_queue.min(render_cap);
-        let mut target = plan.ring_target;
-        let mut buf = DriftBuffer::new(channels, target, target * 8);
-        let mut scratch: Vec<f32> = Vec::new();
+        let mut slack = Slack::new(plan, rate);
+        let target = slack.target();
+        // Room for 8x the target, so the buffer never has to reallocate here.
+        let mut buf = DriftBuffer::new(channels, target, plan.max_target * 8);
+        // Sized once; the loop never asks for more than `queue` frames.
+        let mut scratch: Vec<f32> = vec![0.0; queue as usize * channels];
         let mut seen_gaps = 0u64;
+        let started = std::time::Instant::now();
+        let ms = || started.elapsed().as_millis() as u64;
+        let mut last_audio_ms = 0u64;
         log(format!(
             "Dual output timing: source every {:.1} ms, second device every {:.1} ms{}, about {:.0} ms behind",
             capture_period as f32 * 1000.0 / rate as f32,
@@ -240,6 +253,7 @@ fn run_once(shared: &MirrorShared, from: &str, to: &str) -> windows::core::Resul
                     let mut frames = 0u32;
                     let mut flags = 0u32;
                     capture.GetBuffer(&mut data, &mut frames, &mut flags, None, None)?;
+                    last_audio_ms = ms();
                     if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 || data.is_null() {
                         buf.push_silence(frames as usize);
                     } else {
@@ -262,20 +276,16 @@ fn run_once(shared: &MirrorShared, from: &str, to: &str) -> windows::core::Resul
                     continue;
                 }
                 if buf.stats.underruns > seen_gaps {
-                    // Ran dry: this machine needs a little more slack.
+                    // Ran dry while playing: this machine needs a little more slack.
                     seen_gaps = buf.stats.underruns;
-                    let next = plan.after_gap(target, rate);
-                    if next != target {
-                        target = next;
-                        buf.set_target(target);
-                        log(format!(
-                            "Dual output: buffer raised to {:.1} ms after a gap",
-                            target as f32 * 1000.0 / rate as f32
-                        ));
+                    if let Some(t) = slack.on_gap(ms(), last_audio_ms) {
+                        buf.set_target(t);
                     }
+                } else if let Some(t) = slack.on_tick(ms()) {
+                    buf.set_target(t);
                 }
-                scratch.resize(want as usize * channels, 0.0);
-                buf.pull(&mut scratch, shared.gain());
+                let scratch = &mut scratch[..want as usize * channels];
+                buf.pull(scratch, shared.gain());
                 let p = render.GetBuffer(want)?;
                 std::ptr::copy_nonoverlapping(scratch.as_ptr() as *const u8, p, scratch.len() * 4);
                 render.ReleaseBuffer(want, 0)?;
@@ -390,7 +400,6 @@ pub fn probe(from: &str, to: &str) -> Result<String, String> {
             None,
         )
         .map_err(|e| format!("couldn't play on the second device: {e}"))?;
-        let _ = f;
         Ok(format!(
             "{} channels at {} Hz, second device buffer {} frames",
             { f.nChannels },

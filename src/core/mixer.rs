@@ -101,10 +101,10 @@ impl<'a> Matcher<'a> {
         s: &SessionInfo,
         focused_exe: Option<&str>,
     ) -> bool {
-        self.channels[channel]
-            .apps
-            .iter()
-            .any(|r| self.rule_matches(r, s, focused_exe))
+        // A group that's gone (the window can hold an old index) matches nothing.
+        self.channels
+            .get(channel)
+            .is_some_and(|c| c.apps.iter().any(|r| self.rule_matches(r, s, focused_exe)))
     }
 
     /// The first channel that names this session's app outright. Used to give a

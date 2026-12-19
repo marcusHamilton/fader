@@ -26,6 +26,9 @@ pub fn channel_hits(
     playing: &[Playing],
     focused: Option<&str>,
 ) -> Vec<usize> {
+    if c >= config.channels.len() {
+        return Vec::new();
+    }
     let m = Matcher::new(&config.channels);
     playing
         .iter()
@@ -43,7 +46,7 @@ pub fn channel_level(
     playing: &[Playing],
     hits: &[usize],
 ) -> Option<(f32, bool)> {
-    let focused_rule = config.channels[c].apps.contains(&AppRule::Focused);
+    let focused_rule = config.channels.get(c)?.apps.contains(&AppRule::Focused);
     levels
         .get(c)
         .filter(|_| !focused_rule)
@@ -57,6 +60,59 @@ pub fn apply_action(action: Action, (cur, muted): (f32, bool), step: u8) -> (f32
         Action::Down(_) => (step_level(cur, step, false), muted),
         Action::Set(_, v) => (v as f32 / 100.0, muted),
         _ => (cur, !muted),
+    }
+}
+
+/// What a level action does to one group: which apps it reaches and where
+/// they end up.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChannelPlan {
+    /// "Discord", or "Game (eldenring)" for the window in front.
+    pub label: String,
+    /// Indexes into the playing list.
+    pub hits: Vec<usize>,
+    pub level: f32,
+    pub mute: bool,
+}
+
+/// Plans a hotkey, wheel or mute on group `c`. `Err` holds the label when
+/// nothing in the group is playing, or the group no longer exists.
+pub fn channel_plan(
+    config: &Config,
+    levels: &ChannelLevels,
+    c: usize,
+    action: Action,
+    playing: &[Playing],
+    focused: Option<&str>,
+) -> Result<ChannelPlan, String> {
+    let Some(channel) = config.channels.get(c) else {
+        return Err(String::new());
+    };
+    let hits = channel_hits(config, c, playing, focused);
+    let mut label = channel.name.clone();
+    if channel.apps.contains(&AppRule::Focused) {
+        if let Some(&i) = hits.first() {
+            label = format!("{} ({})", channel.name, pretty_app(&playing[i].info.exe));
+        }
+    }
+    let Some(cur) = channel_level(config, levels, c, playing, &hits) else {
+        return Err(label);
+    };
+    let (level, mute) = apply_action(action, cur, config.step);
+    Ok(ChannelPlan {
+        label,
+        hits,
+        level,
+        mute,
+    })
+}
+
+/// "45%" or "Muted", for the level popup.
+pub fn level_text(level: f32, muted: bool) -> String {
+    if muted {
+        "Muted".into()
+    } else {
+        format!("{}%", (level * 100.0).round())
     }
 }
 
@@ -164,7 +220,7 @@ pub fn settings_view(
     update: &crate::core::update::Status,
 ) -> SettingsView {
     SettingsView {
-        start_with_windows: config.start_with_windows,
+        start_at_login: config.start_at_login,
         startup_title: startup_title.into(),
         popup: config.osd,
         version: crate::core::update::version_text(),
@@ -181,6 +237,34 @@ pub fn settings_view(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_plan_for_a_group_that_is_gone_or_silent() {
+        let c = Config::parse(DEFAULT_CONFIG).unwrap();
+        let levels = ChannelLevels::default();
+        let up = Action::Up(Target::Channel(0));
+        assert_eq!(
+            channel_plan(&c, &levels, 9, up, &[], None),
+            Err(String::new())
+        );
+        assert_eq!(
+            channel_plan(&c, &levels, 1, up, &[], None),
+            Err("Discord".into())
+        );
+        let playing = vec![p("discord", 0.5)];
+        let plan = channel_plan(
+            &c,
+            &levels,
+            1,
+            Action::Up(Target::Channel(1)),
+            &playing,
+            None,
+        )
+        .unwrap();
+        assert_eq!((plan.hits, plan.level, plan.mute), (vec![0], 0.55, false));
+        assert_eq!(level_text(0.55, false), "55%");
+        assert_eq!(level_text(0.55, true), "Muted");
+    }
     use crate::core::config::{Target, DEFAULT_CONFIG};
     use crate::core::view::Theme;
 
@@ -247,7 +331,7 @@ mod tests {
     }
 
     #[test]
-    fn actions() {
+    fn hotkey_actions_step_set_and_mute() {
         let t = Target::Channel(0);
         assert_eq!(
             apply_action(Action::Up(t), (0.47, true), 5),

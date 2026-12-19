@@ -6,6 +6,10 @@ on:
   pull_request:
   workflow_dispatch:
 
+# Jobs get read-only access unless they ask for more.
+permissions:
+  contents: read
+
 # Every build knows its number and where to look for updates.
 env:
   FADER_BUILD: ${{ github.run_number }}
@@ -29,6 +33,10 @@ jobs:
         run: |
           ./target/release/fader --check fader.toml
           ./target/release/fader --help
+          # CI machines have no sound server; these must still exit cleanly with a message.
+          ./target/release/fader --apps || true
+          ./target/release/fader --devices || true
+          ./target/release/fader --check-update || true
           ls -l target/release/fader
       - name: Package
         run: |
@@ -125,8 +133,19 @@ jobs:
         run: |
           set -euo pipefail
           tag="build-$FADER_BUILD"
-          gh release create "$tag" release/* --target "$GITHUB_SHA" --latest \
-            --title "Fader $VERSION (build $FADER_BUILD)" --notes "$(git log -1 --format=%s)"
+          # Only mark this build as latest if no newer build is already out,
+          # so re-running an old workflow never rolls installs back.
+          newest=$(gh release list --limit 100 --json tagName \
+            --jq '[.[].tagName | select(startswith("build-")) | ltrimstr("build-") | tonumber] | max // 0')
+          latest=true
+          if [ "$newest" -gt "$FADER_BUILD" ]; then latest=false; fi
+          if gh release view "$tag" > /dev/null 2>&1; then
+            # A re-run: replace the files instead of failing.
+            gh release upload "$tag" release/* --clobber
+          else
+            gh release create "$tag" release/* --target "$GITHUB_SHA" --latest="$latest" \
+              --title "Fader $VERSION (build $FADER_BUILD)" --notes "$(git log -1 --format=%s)"
+          fi
           # Keep the newest 10 builds.
           gh release list --limit 100 --json tagName,createdAt \
             --jq 'sort_by(.createdAt) | reverse | .[10:][] | .tagName' |

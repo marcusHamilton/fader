@@ -1,40 +1,40 @@
-# Fader settings. Edit, save, then pick "Reload settings" from the tray menu
-# (or press Ctrl+Alt+R). If something is wrong, Fader tells you what and keeps
-# the last good settings.
+# Fader settings. Edit, save, then reload them: "Reload settings" in the tray
+# menu on Windows, `fader reload` on Linux, or Ctrl+Alt+R. If something is
+# wrong, Fader says what and keeps the last good settings. SETUP.md explains
+# every option.
 
 [general]
-step = 5        # how many percent each volume key moves
-osd = true      # show a small level popup when a hotkey changes something
-start_with_windows = false   # true starts Fader when you sign in to Windows
+step = 5                 # how many percent each volume key moves
+osd = true               # show a small level popup when a hotkey changes something
+start_at_login = false   # start Fader in the background when you sign in
 
-# Channels are groups of apps that share one level. Each hotkey press sets
-# every app in the channel to the same level, and apps opened later join at
-# that level too.
-# Apps go by their exe name (look in Task Manager > Details).
-#   "@other"    every app not named in another channel
-#   "@system"   Windows' own sounds (notifications, dings)
+# Groups of apps that share one level. Each hotkey press sets every app in the
+# group to the same level, and apps opened later join at that level too.
+# Apps go by their program name: "Discord.exe" on Windows (Task Manager >
+# Details), "discord" on Linux (`fader --apps` lists what's playing).
+#   "@other"    every app not named in another group
+#   "@system"   the system's own sounds (notifications, dings)
 #   "@focused"  the app in the front window, i.e. your game while you play it
-# "volume" is optional: apps in the channel start at that level when they open.
+# "volume" is optional: apps in the group start at that level when they open.
 
-# Everything except Discord: games, browser, music and Windows sounds.
-[[channel]]
+# Everything except Discord: games, browser, music and system sounds.
+[[group]]
 name = "Everything"
 apps = ["@other", "@system"]
 
-[[channel]]
+[[group]]
 name = "Discord"
 apps = ["Discord.exe"]
 
 # Prefer a key for just the game you're playing? Use this instead of
 # "Everything" (it only changes the app in the front window):
-# [[channel]]
+# [[group]]
 # name = "Game"
 # apps = ["@focused"]
 
 # Dual output: play everything from one device on a second one as well.
-# Device names can be part of the name Windows shows, e.g. "Speakers" or
-# "Realtek". "default" means whatever Windows is using now.
-# Toggle with the hotkey below or from the tray menu.
+# Device names can be part of the full name, e.g. "Speakers" or "Realtek";
+# `fader --devices` lists them. "default" means the device in use now.
 [mirror]
 enabled = false
 from = "default"
@@ -42,32 +42,31 @@ to = "Speakers"
 volume = 100      # the second device's own level; "up mirror" and "down mirror" change it
 
 # Split: always send an app to a particular device, whatever the default is.
-# Uses the same Windows setting as Settings > Sound > Volume mixer. Some apps
-# only move after they restart. Delete the # to use it.
+# Some Windows apps only move after they restart. Delete the # to use it.
 # [[route]]
 # app = "Discord.exe"
 # device = "Headphones"
 
-# Devices that "output next" steps through as the Windows default.
+# Devices that "output next" steps through.
 [outputs]
 cycle = ["Headphones", "Speakers"]
 
-# Updates: Fader checks for a new version at start and every 6 hours, and
-# with auto on, installs it by itself (checked against its SHA-256 first).
-# repo is where to look; leave it out to use the one Fader was built from.
+# Updates: Fader checks for a new version a minute after it starts and every
+# 6 hours, and with auto on, installs it by itself. "repo" (owner/name on
+# GitHub) is only for forks; leave it out to use the one Fader came from.
 [updates]
 auto = true
 
-# Hotkeys work while you play. A key can be bare ("F8") or a combo
-# ("Shift+F8", "Ctrl+Alt+Up"). Modifiers: Ctrl, Alt, Shift, Win.
-# A bare F key is taken from every app while Fader runs, so pick ones your
-# games don't use.
+# Hotkeys work while you play. A key can be a combo ("Shift+F8",
+# "Ctrl+Alt+Up"; modifiers are Ctrl, Alt, Shift, Win) or, for F keys, media
+# keys, Pause and Scroll Lock, a bare key. A bare key is taken from every app
+# while Fader runs, so pick ones your games don't use.
 # Actions:
-#   up <channel>, down <channel>, mute <channel>, set <channel> <0-100>
-#   up master, down master, mute master   the Windows volume (moves Discord too)
+#   up <group>, down <group>, mute <group>, set <group> <0-100>
+#   up master, down master, mute master   the system volume (moves Discord too)
 #   mirror                  turn dual output on or off
 #   up mirror, down mirror  the second device's level, mute mirror silences it
-#   output next             switch the Windows default device
+#   output next             switch to the next device in [outputs]
 #   reload                  read this file again
 # Join actions with ";" to do several at once.
 [hotkeys]

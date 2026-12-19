@@ -6,7 +6,9 @@
 use crate::core::devices::DeviceInfo;
 use crate::core::mixer::{normalize_exe, SessionInfo};
 use serde_json::Value;
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 /// 100% in the sound server's volume units.
 const NORM: f64 = 65536.0;
@@ -124,10 +126,37 @@ fn parse_all_sinks(json: &str) -> Vec<Sink> {
 /// The name of the combined device Fader makes for dual output.
 pub const DUAL_SINK: &str = "fader_dual";
 
-fn pactl(args: &[&str]) -> Result<String, String> {
-    let out = Command::new("pactl").args(args).output().map_err(|e| {
-        format!("pactl isn't available ({e}). Install pulseaudio-utils or pipewire-pulse.")
-    })?;
+/// How long a `pactl` call may take before Fader gives up on it, so a stuck
+/// sound server can't freeze the window or hotkeys.
+const PACTL_TIMEOUT: Duration = Duration::from_secs(3);
+
+fn spawn(args: &[&str]) -> Result<Child, String> {
+    Command::new("pactl")
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| {
+            format!("pactl isn't available ({e}). Install pulseaudio-utils or pipewire-pulse.")
+        })
+}
+
+/// Waits for a `pactl` with a deadline and returns its output.
+fn finish(mut child: Child) -> Result<String, String> {
+    let deadline = Instant::now() + PACTL_TIMEOUT;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(2)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("The sound server didn't answer in time.".into());
+            }
+        }
+    }
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     } else {
@@ -135,16 +164,54 @@ fn pactl(args: &[&str]) -> Result<String, String> {
     }
 }
 
+fn pactl(args: &[&str]) -> Result<String, String> {
+    finish(spawn(args)?)
+}
+
+/// Logs a failure once per kind, so a missing or old `pactl` shows up in the
+/// log without filling it.
+fn log_once(e: &str) {
+    static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    if let Ok(mut seen) = SEEN.lock() {
+        if !seen.iter().any(|s| s == e) && seen.len() < 20 {
+            seen.push(e.to_string());
+            crate::linux::util::log(format!("Sound server: {e}"));
+        }
+    }
+}
+
+/// `pactl -f json` needs PulseAudio 16 or PipeWire 0.3.50 or newer.
+fn list(kind: &str) -> Result<String, String> {
+    pactl(&["-f", "json", "list", kind]).map_err(|e| {
+        if e.contains("format") || e.contains("Invalid option") {
+            "This pactl is too old for Fader (it needs PulseAudio 16 or PipeWire 0.3.50 or newer)."
+                .into()
+        } else {
+            e
+        }
+    })
+}
+
+pub fn try_streams() -> Result<Vec<Stream>, String> {
+    list("sink-inputs").map(|j| parse_streams(&j))
+}
+
+pub fn try_sinks() -> Result<Vec<Sink>, String> {
+    list("sinks").map(|j| parse_sinks(&j))
+}
+
 pub fn streams() -> Vec<Stream> {
-    pactl(&["-f", "json", "list", "sink-inputs"])
-        .map(|j| parse_streams(&j))
-        .unwrap_or_default()
+    try_streams().unwrap_or_else(|e| {
+        log_once(&e);
+        Vec::new()
+    })
 }
 
 pub fn sinks() -> Vec<Sink> {
-    pactl(&["-f", "json", "list", "sinks"])
-        .map(|j| parse_sinks(&j))
-        .unwrap_or_default()
+    try_sinks().unwrap_or_else(|e| {
+        log_once(&e);
+        Vec::new()
+    })
 }
 
 /// Level and mute of any output device, Fader's combined one included.
@@ -188,6 +255,30 @@ pub fn set_stream_mute(index: u32, mute: bool) -> Result<(), String> {
         if mute { "1" } else { "0" },
     ])
     .map(|_| ())
+}
+
+/// Sets many streams at once: all the `pactl` calls run side by side, so a
+/// group of six apps takes as long as one.
+pub fn set_streams(changes: &[(u32, Option<f32>, Option<bool>)]) {
+    let mut running = Vec::new();
+    for &(index, level, mute) in changes {
+        let i = index.to_string();
+        if let Some(l) = level {
+            running.push(spawn(&["set-sink-input-volume", &i, &pct(l)]));
+        }
+        if let Some(m) = mute {
+            running.push(spawn(&[
+                "set-sink-input-mute",
+                &i,
+                if m { "1" } else { "0" },
+            ]));
+        }
+    }
+    for child in running.into_iter().flatten() {
+        if let Err(e) = finish(child) {
+            log_once(&e);
+        }
+    }
 }
 
 pub fn set_sink_level(name: &str, level: f32) -> Result<(), String> {
@@ -291,7 +382,7 @@ mod tests {
     }
 
     #[test]
-    fn volume_units() {
+    fn levels_become_sound_server_units() {
         assert_eq!(pct(0.5), "32768");
         assert_eq!(pct(1.5), "65536");
     }

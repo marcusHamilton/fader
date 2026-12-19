@@ -1,0 +1,228 @@
+//! Output devices: switching the default, dual output and per-app routes.
+use super::*;
+
+impl App {
+    pub(super) fn devices(&self) -> Vec<DeviceInfo> {
+        audio::outputs(&self.en)
+            .map(|v| v.into_iter().map(|(i, _)| i).collect())
+            .unwrap_or_default()
+    }
+
+    pub(super) fn device_list_text(devs: &[DeviceInfo]) -> String {
+        devs.iter()
+            .map(|d| d.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    /// Returns false (and says why) if it couldn't start.
+    pub(super) fn start_mirror(&mut self, loud: bool) -> bool {
+        let devs = self.devices();
+        let default = audio::default_output_id(&self.en);
+        let cfg = &self.settings.config.mirror;
+        let Some(from) = pick_device(&devs, &cfg.from, default.as_deref()).cloned() else {
+            let msg = format!(
+                "No output device matches \"{}\". Devices: {}",
+                cfg.from,
+                Self::device_list_text(&devs)
+            );
+            self.tray.notify("Dual output didn't start", &msg, true);
+            log(msg);
+            return false;
+        };
+        let Some(to) = pick_device(&devs, &cfg.to, default.as_deref()).cloned() else {
+            let msg = if cfg.to.is_empty() {
+                "Set mirror.to in the settings to the second device's name.".to_string()
+            } else {
+                format!(
+                    "No output device matches \"{}\". Devices: {}",
+                    cfg.to,
+                    Self::device_list_text(&devs)
+                )
+            };
+            self.tray.notify("Dual output didn't start", &msg, true);
+            log(msg);
+            return false;
+        };
+        if from.id == to.id {
+            let msg = format!(
+                "{} is already the main output, so there's nothing to copy it to.",
+                to.name
+            );
+            if loud {
+                self.message("Dual output", "Same device");
+            }
+            self.tray.notify("Dual output didn't start", &msg, false);
+            return false;
+        }
+        let gain = if self.mirror_muted {
+            0.0
+        } else {
+            self.mirror_level as f32 / 100.0
+        };
+        log(format!("Dual output: {} -> {}", from.name, to.name));
+        self.mirror = Some(Mirror::start(from.id, to.id, to.name, gain));
+        true
+    }
+
+    pub(super) fn stop_mirror(&mut self) {
+        if let Some(m) = self.mirror.take() {
+            m.stop();
+            log("Dual output off");
+        }
+    }
+
+    pub(super) fn next_output(&mut self) -> Option<String> {
+        let devs = self.devices();
+        let default = audio::default_output_id(&self.en);
+        let Some(next) =
+            next_in_cycle(&devs, &self.settings.config.outputs, default.as_deref()).cloned()
+        else {
+            self.tray.notify(
+                "Output switch",
+                "None of the devices in [outputs] cycle are plugged in.",
+                true,
+            );
+            return None;
+        };
+        self.set_output(&next)
+    }
+
+    pub(super) fn set_output(&mut self, dev: &DeviceInfo) -> Option<String> {
+        if let Err(e) = audio::set_default_output(&dev.id) {
+            log(format!("Couldn't switch output to {}: {e}", dev.name));
+            self.message("Output", "Couldn't switch");
+            return None;
+        }
+        log(format!("Default output is now {}", dev.name));
+        // A copy of "the default device" has to follow it to the new one.
+        if self.mirror.is_some()
+            && self
+                .settings
+                .config
+                .mirror
+                .from
+                .eq_ignore_ascii_case("default")
+        {
+            self.stop_mirror();
+            self.start_mirror(false);
+        }
+        Some(dev.name.clone())
+    }
+
+    /// Gives back the Windows default to apps whose route was taken out.
+    pub(super) fn unroute_removed(&mut self) {
+        let keep: HashSet<String> = self
+            .settings
+            .config
+            .routes
+            .iter()
+            .map(|r| r.app.clone())
+            .collect();
+        let drop: Vec<u32> = self
+            .routed
+            .iter()
+            .filter(|(_, (exe, _))| !keep.contains(exe))
+            .map(|(p, _)| *p)
+            .collect();
+        for pid in drop {
+            if let Some(r) = &self.routing {
+                let _ = r.set(pid, None);
+            }
+            self.routed.remove(&pid);
+        }
+    }
+
+    /// Sends apps with a `[[route]]` to their device, and gives apps whose
+    /// route was taken out the default device back.
+    pub(super) fn route_apps(&mut self, list: &[LiveSession]) {
+        let routes = &self.settings.config.routes;
+        let unroute: Vec<&LiveSession> = list
+            .iter()
+            .filter(|s| self.ever_routed.contains(&s.info.exe))
+            .filter(|s| !routes.iter().any(|r| r.app == s.info.exe))
+            .collect();
+        if (routes.is_empty() && unroute.is_empty()) || self.routing_failed {
+            return;
+        }
+        if self.routing.is_none() {
+            match PerAppRouting::new() {
+                Ok(r) => self.routing = Some(r),
+                Err(e) => {
+                    log(format!(
+                        "Per-app output isn't available on this Windows: {e}"
+                    ));
+                    self.routing_failed = true;
+                    return;
+                }
+            }
+        }
+        let Some(routing) = &self.routing else {
+            return;
+        };
+        let mut changed = false;
+        for s in unroute {
+            if routing.set(s.info.pid, None).is_ok() {
+                log(format!("{} plays on the default device again", s.info.exe));
+                self.ever_routed.remove(&s.info.exe);
+                changed = true;
+            }
+        }
+        let devs = self.devices();
+        for s in list.iter().filter(|s| !s.info.system) {
+            let Some(route) = routes.iter().find(|r| r.app == s.info.exe) else {
+                continue;
+            };
+            let Some(dev) = pick_device(&devs, &route.device, None) else {
+                continue;
+            };
+            // Already there, unless the route now names another device.
+            if self
+                .routed
+                .get(&s.info.pid)
+                .is_some_and(|(_, d)| *d == dev.id)
+            {
+                continue;
+            }
+            match routing.set(s.info.pid, Some(&dev.id)) {
+                Ok(()) => log(format!("{} now plays on {}", s.info.exe, dev.name)),
+                Err(e) => log(format!("Couldn't send {} to {}: {e}", s.info.exe, dev.name)),
+            }
+            self.routed
+                .insert(s.info.pid, (s.info.exe.clone(), dev.id.clone()));
+            changed |= self.ever_routed.insert(s.info.exe.clone());
+        }
+        let pids: HashSet<u32> = list.iter().map(|s| s.info.pid).collect();
+        self.routed.retain(|p, _| pids.contains(p));
+        if changed {
+            save_ever_routed(&self.ever_routed);
+        }
+    }
+}
+
+/// Device names are long ("Speakers (Realtek(R) Audio)"); the part before
+/// the brackets is usually what people call it.
+pub(super) fn short(name: &str) -> String {
+    name.split(" (").next().unwrap_or(name).to_string()
+}
+
+fn ever_routed_file() -> PathBuf {
+    data_dir().join("routed-apps.txt")
+}
+
+pub(super) fn load_ever_routed() -> HashSet<String> {
+    std::fs::read_to_string(ever_routed_file())
+        .unwrap_or_default()
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+fn save_ever_routed(apps: &HashSet<String>) {
+    let mut list: Vec<&String> = apps.iter().collect();
+    list.sort();
+    let text: String = list.iter().map(|a| format!("{a}\n")).collect();
+    let _ = std::fs::write(ever_routed_file(), text);
+}
