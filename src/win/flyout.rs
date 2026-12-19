@@ -461,6 +461,9 @@ pub struct Flyout {
     /// The screen area the panel sits in, fixed when it opens.
     work: RECT,
     tracking_leave: bool,
+    /// Mouse wheel movement not yet turned into a step.
+    wheel: i32,
+    high_surrogate: Option<u16>,
     /// The slider being dragged and its value, shown before the app confirms it.
     pub drag: Option<(Slot, f32)>,
     pub editing_name: Option<String>,
@@ -543,6 +546,8 @@ impl Flyout {
                 dpi: 96.0,
                 work: RECT::default(),
                 tracking_leave: false,
+                wheel: 0,
+                high_surrogate: None,
                 drag: None,
                 editing_name: None,
                 recording: None,
@@ -931,11 +936,16 @@ impl Flyout {
                     let _ = ScreenToClient(self.hwnd, &mut pt);
                 }
                 let (x, y) = (pt.x as f32 * 96.0 / self.dpi, pt.y as f32 * 96.0 / self.dpi);
-                match self.hit(x, y) {
-                    Some(Hit::Card(s) | Hit::Slider(s) | Hit::Mute(s)) if s != Slot::Start => {
-                        cmds.push(UiCmd::Wheel(s, delta > 0))
+                // Touchpads send many small deltas: step once per notch (120).
+                self.wheel += delta as i32;
+                while self.wheel.abs() >= 120 {
+                    let up = self.wheel > 0;
+                    self.wheel -= if up { 120 } else { -120 };
+                    if let Some(Hit::Card(s) | Hit::Slider(s) | Hit::Mute(s)) = self.hit(x, y) {
+                        if s != Slot::Start {
+                            cmds.push(UiCmd::Wheel(s, up));
+                        }
                     }
-                    _ => {}
                 }
                 Some(LRESULT(0))
             }
@@ -1008,7 +1018,21 @@ impl Flyout {
             WM_SYSCHAR if self.recording.is_some() => Some(LRESULT(0)),
             WM_CHAR => {
                 if let Some(n) = &mut self.editing_name {
-                    if let Some(c) = char::from_u32(wp.0 as u32) {
+                    let unit = wp.0 as u16;
+                    // Emoji and other characters beyond U+FFFF come in two halves.
+                    let c = if (0xD800..0xDC00).contains(&unit) {
+                        self.high_surrogate = Some(unit);
+                        None
+                    } else if let Some(hi) = self
+                        .high_surrogate
+                        .take()
+                        .filter(|_| (0xDC00..0xE000).contains(&unit))
+                    {
+                        char::decode_utf16([hi, unit]).next().and_then(|r| r.ok())
+                    } else {
+                        char::from_u32(unit as u32)
+                    };
+                    if let Some(c) = c {
                         if !c.is_control() && n.chars().count() < 32 && c != ';' {
                             n.push(c);
                             cmds.push(UiCmd::Refresh);

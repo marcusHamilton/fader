@@ -74,7 +74,14 @@ struct App {
     seen: HashSet<String>,
     levels: ChannelLevels,
     routing: Option<PerAppRouting>,
-    routed: HashMap<u32, String>,
+    /// pid -> (exe, device id) for apps sent to a set device.
+    routed: HashMap<u32, (String, String)>,
+    routing_failed: bool,
+    /// The settings file's text as last loaded or saved; None if it didn't load.
+    loaded_text: Option<String>,
+    /// The last app in front that wasn't Windows' shell or Fader, so the
+    /// "window in front" group still means your game while Fader's window is open.
+    front: Option<String>,
     mirror: Option<Mirror>,
     mirror_level: u8,
     mirror_muted: bool,
@@ -118,12 +125,16 @@ pub fn run(args: Vec<String>) -> i32 {
     if !path.exists() {
         let _ = std::fs::write(&path, DEFAULT_CONFIG);
     }
-    let (config, config_err) = match std::fs::read_to_string(&path)
+    let (config, config_err, loaded_text) = match std::fs::read_to_string(&path)
         .map_err(|e| e.to_string())
-        .and_then(|t| Config::parse(&t).map_err(|e| e.to_string()))
+        .and_then(|t| Config::parse(&t).map(|c| (c, t)).map_err(|e| e.to_string()))
     {
-        Ok(c) => (c, None),
-        Err(e) => (Config::parse("").expect("empty config is valid"), Some(e)),
+        Ok((c, t)) => (c, None, Some(t)),
+        Err(e) => (
+            Config::parse("").expect("empty config is valid"),
+            Some(e),
+            None,
+        ),
     };
 
     let en = match audio::enumerator() {
@@ -178,6 +189,9 @@ pub fn run(args: Vec<String>) -> i32 {
         levels: ChannelLevels::default(),
         routing: None,
         routed: HashMap::new(),
+        routing_failed: false,
+        loaded_text,
+        front: None,
         mirror: None,
         mirror_level,
         mirror_muted: false,
@@ -374,7 +388,7 @@ impl App {
                     // Read what's playing once per key press.
                     if sessions.is_none() {
                         let list = audio::sessions(&self.en, &mut self.names);
-                        let focused = foreground_exe(&mut self.names, &list);
+                        let focused = self.front_exe(&list);
                         sessions = Some((list, focused));
                     }
                     let (list, focused) = sessions.as_ref().expect("filled above");
@@ -688,6 +702,8 @@ impl App {
                     .notify("Settings not reloaded", &first_lines(&e.to_string()), true);
             }
             Ok(c) => {
+                self.loaded_text = Some(text.clone());
+                self.routing_failed = false;
                 self.unregister_hotkeys();
                 let mirror_changed = c.mirror != self.config.mirror;
                 self.config = c;
@@ -716,7 +732,7 @@ impl App {
         let drop: Vec<u32> = self
             .routed
             .iter()
-            .filter(|(_, exe)| !keep.contains(*exe))
+            .filter(|(_, (exe, _))| !keep.contains(exe))
             .map(|(p, _)| *p)
             .collect();
         for pid in drop {
@@ -754,7 +770,34 @@ impl App {
         }
         self.seen.retain(|k| present.contains(k));
 
-        if !self.config.routes.is_empty() {
+        // Remember the game while it's in front, for the window and tray.
+        self.front_exe(&list);
+
+        // Dual output copying "the default device" follows it when it changes.
+        let follow = self.config.mirror.from.eq_ignore_ascii_case("default");
+        if let Some(m) = &self.mirror {
+            if m.shared.failed() {
+                let why = m
+                    .shared
+                    .status
+                    .lock()
+                    .map(|s| s.clone())
+                    .unwrap_or_default();
+                self.stop_mirror();
+                self.tray.notify("Dual output stopped", &why, true);
+                self.refresh_flyout();
+            } else if follow {
+                if let Some(d) = audio::default_output_id(&self.en) {
+                    if d != m.from_id {
+                        log("The default output changed; dual output follows it");
+                        self.stop_mirror();
+                        self.start_mirror(false);
+                    }
+                }
+            }
+        }
+
+        if !self.config.routes.is_empty() && !self.routing_failed {
             if self.routing.is_none() {
                 match PerAppRouting::new() {
                     Ok(r) => self.routing = Some(r),
@@ -762,13 +805,14 @@ impl App {
                         log(format!(
                             "Per-app output isn't available on this Windows: {e}"
                         ));
+                        self.routing_failed = true;
                         return;
                     }
                 }
             }
             let devs = self.devices();
             for s in &list {
-                if s.info.system || self.routed.contains_key(&s.info.pid) {
+                if s.info.system {
                     continue;
                 }
                 let Some(route) = self.config.routes.iter().find(|r| r.app == s.info.exe) else {
@@ -777,13 +821,22 @@ impl App {
                 let Some(dev) = pick_device(&devs, &route.device, None) else {
                     continue;
                 };
+                // Already there, unless the route now names another device.
+                if self
+                    .routed
+                    .get(&s.info.pid)
+                    .is_some_and(|(_, d)| *d == dev.id)
+                {
+                    continue;
+                }
                 if let Some(r) = &self.routing {
                     match r.set(s.info.pid, Some(&dev.id)) {
                         Ok(()) => log(format!("{} now plays on {}", s.info.exe, dev.name)),
                         Err(e) => log(format!("Couldn't send {} to {}: {e}", s.info.exe, dev.name)),
                     }
                 }
-                self.routed.insert(s.info.pid, s.info.exe.clone());
+                self.routed
+                    .insert(s.info.pid, (s.info.exe.clone(), dev.id.clone()));
             }
             let pids: HashSet<u32> = list.iter().map(|s| s.info.pid).collect();
             self.routed.retain(|p, _| pids.contains(p));
@@ -811,13 +864,13 @@ impl App {
 
     fn on_tray_menu(&mut self) {
         let list = audio::sessions(&self.en, &mut self.names);
-        let focused = foreground_exe(&mut self.names, &list);
+        let focused = self.front_exe(&list);
         let m = Matcher::new(&self.config.channels);
         let mut items = vec![MenuItem::Item {
-            id: 0,
-            text: "Fader".into(),
+            id: CMD_OPEN,
+            text: "Open Fader".into(),
             checked: false,
-            enabled: false,
+            enabled: true,
         }];
         for (i, ch) in self.config.channels.iter().enumerate() {
             let hit = list
@@ -931,6 +984,18 @@ impl App {
 }
 
 impl App {
+    /// The app in front, or the last one that was (when Fader's own window
+    /// or the taskbar is in front).
+    fn front_exe(&mut self, list: &[LiveSession]) -> Option<String> {
+        match foreground_exe(&mut self.names, list) {
+            Some(f) if !crate::core::mixer::is_shell_app(&f) => {
+                self.front = Some(f.clone());
+                Some(f)
+            }
+            _ => self.front.clone(),
+        }
+    }
+
     /// Keeps Windows' startup list in step with `start_with_windows`,
     /// pointing at wherever this exe is now.
     fn sync_startup(&self) {
@@ -1008,7 +1073,7 @@ impl App {
         match page {
             Page::Mixer => {
                 let list = audio::sessions(&self.en, &mut self.names);
-                let focused = foreground_exe(&mut self.names, &list);
+                let focused = self.front_exe(&list);
                 let m = Matcher::new(&self.config.channels);
                 let mut channels = Vec::new();
                 for (c, ch) in self.config.channels.iter().enumerate() {
@@ -1150,7 +1215,7 @@ impl App {
             UiCmd::SetLevel(Slot::Channel(c), v) => {
                 if self.drag_sessions.as_ref().map(|(dc, _)| *dc) != Some(c) {
                     let list = audio::sessions(&self.en, &mut self.names);
-                    let focused = foreground_exe(&mut self.names, &list);
+                    let focused = self.front_exe(&list);
                     let m = Matcher::new(&self.config.channels);
                     let hits: Vec<LiveSession> = list
                         .into_iter()
@@ -1203,7 +1268,7 @@ impl App {
                     _ => Action::ToggleMute(Target::Channel(c)),
                 };
                 let list = audio::sessions(&self.en, &mut self.names);
-                let focused = foreground_exe(&mut self.names, &list);
+                let focused = self.front_exe(&list);
                 self.channel_action(c, action, &list, focused.as_deref());
                 true
             }
@@ -1272,6 +1337,18 @@ impl App {
 
     /// Applies an edit from the window, saves the settings and puts them to use.
     fn edit(&mut self, e: Edit) -> bool {
+        // Say so when a new key is taken from another job.
+        let mut notice = None;
+        if let Edit::SetKey(c, kind, Some(h)) = &e {
+            if let Some(b) = self.config.bindings.iter().find(|b| b.hotkey == *h) {
+                if self.config.key_for(*c, *kind) != Some(*h) {
+                    notice = Some(format!(
+                        "{h} was set to \"{}\"; it does this now.",
+                        crate::core::edit::action_text(&b.actions, &self.config.channels)
+                    ));
+                }
+            }
+        }
         let mut next = self.config.clone();
         let deleting = matches!(e, Edit::Delete(_));
         let added = matches!(e, Edit::AddGroup);
@@ -1292,9 +1369,28 @@ impl App {
                         }
                     }
                     Ok(_) => {
-                        let backup = self.path.with_file_name("fader.backup.toml");
-                        if self.path.exists() && !backup.exists() {
-                            let _ = std::fs::copy(&self.path, &backup);
+                        // Never write over changes made to the file by hand, or a
+                        // file that didn't load (we'd be saving an empty setup).
+                        let on_disk = std::fs::read_to_string(&self.path).ok();
+                        let problem = match (&self.loaded_text, &on_disk) {
+                            (None, _) => Some("The settings file has a problem, so nothing was saved. Fix it, then pick Reload settings."),
+                            (Some(t), Some(d)) if t != d => Some("The settings file was changed outside Fader. Pick Reload settings first so those changes aren't lost."),
+                            _ => None,
+                        };
+                        if let Some(p) = problem {
+                            if let Some(f) = &mut self.flyout {
+                                f.error = Some(p.to_string());
+                            } else {
+                                self.tray.notify("Settings not saved", p, true);
+                            }
+                            return true;
+                        }
+                        // The previous version is kept, one step back.
+                        if self.path.exists() {
+                            let _ = std::fs::copy(
+                                &self.path,
+                                self.path.with_file_name("fader.backup.toml"),
+                            );
                         }
                         if let Err(err) = std::fs::write(&self.path, &text) {
                             log(format!("Couldn't save settings: {err}"));
@@ -1303,13 +1399,14 @@ impl App {
                             }
                             return true;
                         }
+                        self.loaded_text = Some(text.clone());
                         self.unregister_hotkeys();
                         self.config = next;
                         if deleting {
                             self.levels.clear();
                         }
                         if let Some(f) = &mut self.flyout {
-                            f.error = None;
+                            f.error = notice.clone();
                             if added {
                                 if let Some(c) = shown {
                                     f.page = Page::Group(c);

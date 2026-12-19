@@ -46,9 +46,16 @@ const NOT_A_GAME: &[&str] = &[
     "applicationframehost",
 ];
 
+/// Windows' own shell and Fader itself: never "the game in front".
+pub fn is_shell_app(exe: &str) -> bool {
+    NOT_A_GAME.contains(&exe)
+}
+
 pub struct Matcher<'a> {
     channels: &'a [Channel],
     claimed: HashSet<&'a str>,
+    /// Some group follows the window in front, so "everything else" leaves it out.
+    has_focused: bool,
 }
 
 impl<'a> Matcher<'a> {
@@ -61,7 +68,12 @@ impl<'a> Matcher<'a> {
                 _ => None,
             })
             .collect();
-        Matcher { channels, claimed }
+        let has_focused = channels.iter().any(|c| c.apps.contains(&AppRule::Focused));
+        Matcher {
+            channels,
+            claimed,
+            has_focused,
+        }
     }
 
     pub fn rule_matches(&self, rule: &AppRule, s: &SessionInfo, focused_exe: Option<&str>) -> bool {
@@ -69,13 +81,18 @@ impl<'a> Matcher<'a> {
             AppRule::System => s.system,
             _ if s.system => false,
             AppRule::Exe(e) => *e == s.exe,
-            AppRule::Other => !self.claimed.contains(s.exe.as_str()),
-            AppRule::Focused => {
-                focused_exe == Some(s.exe.as_str())
-                    && !self.claimed.contains(s.exe.as_str())
-                    && !NOT_A_GAME.contains(&s.exe.as_str())
+            AppRule::Other => {
+                !self.claimed.contains(s.exe.as_str())
+                    && !(self.has_focused && self.is_focused_app(s, focused_exe))
             }
+            AppRule::Focused => self.is_focused_app(s, focused_exe),
         }
+    }
+
+    fn is_focused_app(&self, s: &SessionInfo, focused_exe: Option<&str>) -> bool {
+        focused_exe == Some(s.exe.as_str())
+            && !self.claimed.contains(s.exe.as_str())
+            && !NOT_A_GAME.contains(&s.exe.as_str())
     }
 
     pub fn channel_matches(
@@ -257,6 +274,27 @@ mod tests {
         );
         assert!(m.channel_matches(4, &sys, None));
         assert!(!m.channel_matches(1, &sys, None));
+    }
+
+    #[test]
+    fn everything_else_leaves_the_game_to_the_game_group() {
+        let ch = channels(); // has both @focused (Game) and @other (Rest)
+        let m = Matcher::new(&ch);
+        assert!(m.channel_matches(0, &s(1, "eldenring"), Some("eldenring")));
+        assert!(
+            !m.channel_matches(3, &s(1, "eldenring"), Some("eldenring")),
+            "the game is only in Game"
+        );
+        assert!(
+            m.channel_matches(3, &s(1, "eldenring"), Some("chrome")),
+            "alt-tabbed away it's 'everything else' again"
+        );
+        let no_game_group: Vec<Channel> = ch.into_iter().skip(1).collect();
+        let m = Matcher::new(&no_game_group);
+        assert!(
+            m.channel_matches(2, &s(1, "eldenring"), Some("eldenring")),
+            "without a Game group the game is in Rest"
+        );
     }
 
     #[test]

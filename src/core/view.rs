@@ -28,7 +28,8 @@ impl Rect {
     pub fn center_y(&self) -> f32 {
         self.y + self.h / 2.0
     }
-    fn inset(&self, dx: f32, dy: f32) -> Rect {
+    /// The rectangle grown by `dx` and `dy` on every side.
+    fn grow(&self, dx: f32, dy: f32) -> Rect {
         Rect::new(
             self.x - dx,
             self.y - dy,
@@ -1127,7 +1128,7 @@ fn layout_group(l: &mut Layout, g: &GroupEditView, t: &Theme, ui: &Interaction, 
             color,
             align: Align::Center,
         });
-        l.hits.push((chip.inset(4.0, 4.0), hit));
+        l.hits.push((chip.grow(4.0, 4.0), hit));
     }
     y = card.bottom() + 6.0;
     let tip = if g.recording.is_some() {
@@ -1254,7 +1255,7 @@ fn toggle(l: &mut Layout, t: &Theme, ui: &Interaction, r: Rect, on: bool, accent
         fill: knob,
         stroke: None,
     });
-    l.hits.push((r.inset(6.0, 6.0), hit));
+    l.hits.push((r.grow(6.0, 6.0), hit));
 }
 
 #[allow(clippy::too_many_arguments)]

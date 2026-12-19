@@ -367,7 +367,7 @@ fn parse_target(word: Option<&str>, channels: &[Channel]) -> Result<Target, Stri
         .ok_or_else(|| {
             let names: Vec<&str> = channels.iter().map(|c| c.name.as_str()).collect();
             format!(
-                "there's no channel called \"{w}\" (channels: {}, or mirror)",
+                "there's no channel called \"{w}\" (channels: {}, or mirror, master)",
                 names.join(", ")
             )
         })

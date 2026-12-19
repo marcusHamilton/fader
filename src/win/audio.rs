@@ -184,6 +184,10 @@ pub fn sessions(en: &IMMDeviceEnumerator, names: &mut NameCache) -> Vec<LiveSess
                     continue;
                 };
                 let pid = ctl2.GetProcessId().unwrap_or(0);
+                // Fader's own dual-output stream isn't an app to mix.
+                if pid == std::process::id() {
+                    continue;
+                }
                 let system = ctl2.IsSystemSoundsSession() == windows::Win32::Foundation::S_OK;
                 let key = ctl2
                     .GetSessionInstanceIdentifier()

@@ -92,8 +92,12 @@ games don't use. `up master`, `down master` and `mute master` change the
 Windows volume itself (which moves Discord too).
 
 Everything is also in `fader.toml`, which explains itself. Saving from the
-window rewrites that file without your own comments; the first time, your
-original is kept as `fader.backup.toml`. `fader.exe --check`
+window rewrites that file without your own comments, and keeps the version
+before as `fader.backup.toml`. If you've edited the file by hand since it was
+loaded, the window won't save over it until you pick Reload settings.
+
+The window's Settings page has **Start with Windows** (off at first) and the
+level popup switch. `fader.exe --check`
 tells you if a change has a mistake, and `fader.exe --apps` shows what's
 playing and which channel each app is in.
 

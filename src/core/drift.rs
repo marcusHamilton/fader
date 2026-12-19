@@ -123,9 +123,20 @@ impl DriftBuffer {
     }
 
     /// Adds silence, for when the source reports a silent packet.
+    /// No allocation: this runs on the audio thread.
     pub fn push_silence(&mut self, frames: usize) {
-        let zeros = vec![0.0f32; frames.min(self.cap) * self.ch];
-        self.push(&zeros);
+        let frames = frames.min(self.cap);
+        if self.len + frames > self.cap {
+            self.stats.overflows += 1;
+            let keep = self.target.saturating_sub(frames).min(self.len);
+            self.drop_oldest(self.len - keep);
+        }
+        let mut w = (self.read + self.len) % self.cap;
+        for _ in 0..frames {
+            self.ring[w * self.ch..(w + 1) * self.ch].fill(0.0);
+            w = (w + 1) % self.cap;
+        }
+        self.len += frames;
     }
 
     #[inline]
@@ -344,6 +355,21 @@ mod tests {
         assert_eq!(out, vec![0.5, -0.5, 0.5, -0.5]);
         b.pull(&mut out, 0.0);
         assert_eq!(out, vec![0.0; 4]);
+    }
+
+    #[test]
+    fn silence_pushes_like_zeros() {
+        let mut a = DriftBuffer::new(2, 10, 40);
+        let mut b = DriftBuffer::new(2, 10, 40);
+        a.push(&ramp(0, 30, 2));
+        b.push(&ramp(0, 30, 2));
+        a.push_silence(25);
+        b.push(&[0.0; 50]);
+        assert_eq!((a.buffered(), a.stats), (b.buffered(), b.stats));
+        let (mut oa, mut ob) = (vec![1.0; 20], vec![2.0; 20]);
+        a.pull(&mut oa, 1.0);
+        b.pull(&mut ob, 1.0);
+        assert_eq!(oa, ob);
     }
 
     #[test]

@@ -35,6 +35,8 @@ const RENDER_MS: i64 = 30;
 /// Settings the main thread can change while the copy runs.
 pub struct MirrorShared {
     stop: AtomicBool,
+    /// Can't run at all (not just a device unplugged): the app turns it off.
+    failed: AtomicBool,
     gain_bits: AtomicU32,
     pub status: Mutex<String>,
 }
@@ -46,6 +48,10 @@ impl MirrorShared {
     fn gain(&self) -> f32 {
         f32::from_bits(self.gain_bits.load(Ordering::Relaxed))
     }
+    pub fn failed(&self) -> bool {
+        self.failed.load(Ordering::Relaxed)
+    }
+
     fn set_status(&self, s: impl Into<String>) {
         let s = s.into();
         log(format!("Dual output: {s}"));
@@ -67,6 +73,7 @@ impl Mirror {
     pub fn start(from_id: String, to_id: String, to_name: String, gain: f32) -> Mirror {
         let shared = Arc::new(MirrorShared {
             stop: AtomicBool::new(false),
+            failed: AtomicBool::new(false),
             gain_bits: AtomicU32::new(gain.to_bits()),
             status: Mutex::new("starting".into()),
         });
@@ -171,7 +178,8 @@ fn run_once(shared: &MirrorShared, from: &str, to: &str) -> windows::core::Resul
         let fmt = OwnedFormat(src.GetMixFormat()?);
         let f = &*fmt.0;
         if !is_float32(f) {
-            shared.set_status("the first device uses a sound format Fader can't copy");
+            shared.set_status("The first device uses a sound format Fader can't copy.");
+            shared.failed.store(true, Ordering::Relaxed);
             return Ok(());
         }
         let channels = f.nChannels as usize;
