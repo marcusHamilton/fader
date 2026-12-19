@@ -17,6 +17,38 @@ const MAX_ADJUST: f64 = 0.002;
 /// How quickly the read speed follows the target per `pull` call.
 const SMOOTH: f64 = 0.02;
 
+/// How much audio the copy keeps queued, in frames.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SyncPlan {
+    /// Kept in the buffer between the cards.
+    pub ring_target: usize,
+    /// Kept queued at the second card.
+    pub render_queue: u32,
+    /// The most the buffer may grow to after repeated gaps.
+    pub max_target: usize,
+}
+
+/// Plans the smallest safe buffering from the two devices' audio periods.
+/// The copy arrives one source period at a time, and the second card takes
+/// one of its own periods at a time, so the buffer needs a bit over one of
+/// each; the second card gets two of its periods queued.
+pub fn sync_plan(rate: u32, capture_period: u32, render_period: u32) -> SyncPlan {
+    let ms = |m: u32| (rate as usize * m as usize / 1000).max(1);
+    let ring_target = capture_period as usize + render_period as usize / 2 + ms(1);
+    SyncPlan {
+        ring_target,
+        render_queue: render_period * 2,
+        max_target: ms(60),
+    }
+}
+
+impl SyncPlan {
+    /// After a gap, keep a little more (1 ms) buffered, up to the limit.
+    pub fn after_gap(&self, current: usize, rate: u32) -> usize {
+        (current + (rate as usize / 1000).max(1)).min(self.max_target)
+    }
+}
+
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct DriftStats {
     pub underruns: u64,
@@ -76,6 +108,20 @@ impl DriftBuffer {
     }
     pub fn is_primed(&self) -> bool {
         self.primed
+    }
+
+    /// Changes how much audio to keep buffered, growing the room if needed.
+    pub fn set_target(&mut self, target: usize) {
+        let target = target.max(4);
+        if target * 2 > self.cap {
+            // Rare (only after repeated gaps): start over with more room.
+            *self = DriftBuffer {
+                stats: self.stats,
+                ..DriftBuffer::new(self.ch, target, target * 8)
+            };
+        } else {
+            self.target = target;
+        }
     }
 
     pub fn reset(&mut self) {
@@ -370,6 +416,50 @@ mod tests {
         a.pull(&mut oa, 1.0);
         b.pull(&mut ob, 1.0);
         assert_eq!(oa, ob);
+    }
+
+    #[test]
+    fn sync_plan_is_tighter_than_before() {
+        // 48 kHz, 10 ms source period, 5 ms low-latency output period.
+        let p = sync_plan(48_000, 480, 240);
+        let total_ms = (p.ring_target as f32 + p.render_queue as f32) / 48.0;
+        assert!(total_ms <= 25.0, "{total_ms} ms queued");
+        // The old fixed setup queued 20 ms + 30 ms.
+        assert!(total_ms < 50.0 / 2.0 + 0.1);
+        assert_eq!(p.after_gap(p.ring_target, 48_000), p.ring_target + 48);
+        assert_eq!(p.after_gap(p.max_target, 48_000), p.max_target);
+    }
+
+    #[test]
+    fn tight_plan_runs_without_gaps() {
+        // Simulate the planned sizes: 10 ms packets in, 5 ms pulls out, a slightly fast source.
+        let p = sync_plan(48_000, 480, 240);
+        let mut b = DriftBuffer::new(1, p.ring_target, p.ring_target * 8);
+        let mut out = vec![0.0; 240];
+        let mut produced = 0.0f64;
+        let mut written = 0usize;
+        for tick in 0..(60 * 200) {
+            if tick % 2 == 0 {
+                produced += 480.0 * 1.0003;
+                let n = produced as usize - written;
+                b.push(&vec![0.1; n]);
+                written += n;
+            }
+            b.pull(&mut out, 1.0);
+        }
+        assert_eq!(b.stats.underruns, 0);
+        assert_eq!(b.stats.overflows, 0);
+    }
+
+    #[test]
+    fn set_target_grows_room_when_needed() {
+        let mut b = DriftBuffer::new(2, 10, 40);
+        b.set_target(15);
+        assert_eq!(b.target(), 15);
+        b.set_target(100);
+        assert_eq!(b.target(), 100);
+        b.push(&vec![0.5; 2 * 150]);
+        assert_eq!(b.stats.overflows, 0, "room grew with the target");
     }
 
     #[test]

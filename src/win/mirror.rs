@@ -2,18 +2,18 @@
 //! same thing screen recorders use) and plays it on a second device, through
 //! the drift buffer so the two cards' clocks can't pull them apart.
 
-use crate::core::drift::DriftBuffer;
+use crate::core::drift::{sync_plan, DriftBuffer};
 use crate::win::audio::{device_by_id, enumerator};
 use crate::win::util::{log, wide};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
-use windows::core::GUID;
+use windows::core::{Interface, GUID};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
 use windows::Win32::Media::Audio::{
-    IAudioCaptureClient, IAudioClient, IAudioRenderClient, AUDCLNT_BUFFERFLAGS_SILENT,
-    AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
+    IAudioCaptureClient, IAudioClient, IAudioClient3, IAudioRenderClient, IMMDevice,
+    AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
     AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDCLNT_STREAMFLAGS_LOOPBACK,
     AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, WAVEFORMATEX, WAVEFORMATEXTENSIBLE,
 };
@@ -26,11 +26,6 @@ use windows::Win32::System::Threading::{
     AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW, CreateEventW,
     WaitForSingleObject,
 };
-
-/// How much audio the buffer between the cards holds (ms).
-const BUFFER_MS: u32 = 20;
-/// How much the second card is asked to queue (ms, in 100 ns units below).
-const RENDER_MS: i64 = 30;
 
 /// Settings the main thread can change while the copy runs.
 pub struct MirrorShared {
@@ -196,32 +191,36 @@ fn run_once(shared: &MirrorShared, from: &str, to: &str) -> windows::core::Resul
         )?;
         let capture: IAudioCaptureClient = src.GetService()?;
 
-        let dst: IAudioClient = dst_dev.Activate(CLSCTX_ALL, None)?;
-        // Same format as the source; Windows converts rate and channel count
-        // for the second device if they differ.
-        dst.Initialize(
-            AUDCLNT_SHAREMODE_SHARED,
-            AUDCLNT_STREAMFLAGS_EVENTCALLBACK
-                | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM
-                | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
-            RENDER_MS * 10_000,
-            0,
-            fmt.0,
-            None,
-        )?;
+        // How often the first device delivers audio to the copy.
+        let mut src_period_hns = 0i64;
+        src.GetDevicePeriod(Some(&mut src_period_hns), None)?;
+        let capture_period =
+            ((src_period_hns.max(10_000) as u64 * rate as u64) / 10_000_000) as u32;
+
+        let (dst, render_period, low_latency) = open_output(&dst_dev, fmt.0, rate)?;
         let event = OwnedEvent(CreateEventW(None, false, false, None)?);
         dst.SetEventHandle(event.0)?;
         let render: IAudioRenderClient = dst.GetService()?;
         let render_cap = dst.GetBufferSize()?;
 
-        let target = (rate * BUFFER_MS / 1000) as usize;
+        let plan = sync_plan(rate, capture_period, render_period);
+        let queue = plan.render_queue.min(render_cap);
+        let mut target = plan.ring_target;
         let mut buf = DriftBuffer::new(channels, target, target * 8);
         let mut scratch: Vec<f32> = Vec::new();
+        let mut seen_gaps = 0u64;
+        log(format!(
+            "Dual output timing: source every {:.1} ms, second device every {:.1} ms{}, about {:.0} ms behind",
+            capture_period as f32 * 1000.0 / rate as f32,
+            render_period as f32 * 1000.0 / rate as f32,
+            if low_latency { " (low-latency mode)" } else { "" },
+            (capture_period as usize + target + queue as usize) as f32 * 1000.0 / rate as f32
+        ));
 
-        // Start with silence queued so the first period doesn't underrun.
-        let p = render.GetBuffer(render_cap)?;
-        std::ptr::write_bytes(p, 0, render_cap as usize * channels * 4);
-        render.ReleaseBuffer(render_cap, 0)?;
+        // Start with a little silence queued so the first period doesn't run dry.
+        let p = render.GetBuffer(queue)?;
+        std::ptr::write_bytes(p, 0, queue as usize * channels * 4);
+        render.ReleaseBuffer(queue, 0)?;
 
         src.Start()?;
         dst.Start()?;
@@ -255,10 +254,25 @@ fn run_once(shared: &MirrorShared, from: &str, to: &str) -> windows::core::Resul
                 if w != WAIT_OBJECT_0 {
                     continue;
                 }
+                // Keep only a couple of periods queued at the second card: the
+                // less queued there, the closer it stays to the first.
                 let padding = dst.GetCurrentPadding()?;
-                let want = render_cap.saturating_sub(padding);
+                let want = queue.saturating_sub(padding);
                 if want == 0 {
                     continue;
+                }
+                if buf.stats.underruns > seen_gaps {
+                    // Ran dry: this machine needs a little more slack.
+                    seen_gaps = buf.stats.underruns;
+                    let next = plan.after_gap(target, rate);
+                    if next != target {
+                        target = next;
+                        buf.set_target(target);
+                        log(format!(
+                            "Dual output: buffer raised to {:.1} ms after a gap",
+                            target as f32 * 1000.0 / rate as f32
+                        ));
+                    }
                 }
                 scratch.resize(want as usize * channels, 0.0);
                 buf.pull(&mut scratch, shared.gain());
@@ -279,6 +293,65 @@ fn run_once(shared: &MirrorShared, from: &str, to: &str) -> windows::core::Resul
         }
         result
     }
+}
+
+/// Opens the second device for playback. Where Windows allows it (Windows 10
+/// and later, same format on both devices) this asks for a short audio period
+/// of about 5 ms; otherwise the normal shared mode. Returns the client, its
+/// period in frames, and whether the short period was used.
+unsafe fn open_output(
+    dev: &IMMDevice,
+    fmt: *const WAVEFORMATEX,
+    rate: u32,
+) -> windows::core::Result<(IAudioClient, u32, bool)> {
+    let client: IAudioClient = dev.Activate(CLSCTX_ALL, None)?;
+    let dst_fmt = OwnedFormat(client.GetMixFormat()?);
+    let (s, d) = (&*fmt, &*dst_fmt.0);
+    let same = is_float32(d) && d.nChannels == s.nChannels && d.nSamplesPerSec == s.nSamplesPerSec;
+    if same {
+        if let Ok(c3) = client.cast::<IAudioClient3>() {
+            let (mut def, mut fund, mut min, mut max) = (0u32, 0u32, 0u32, 0u32);
+            if c3
+                .GetSharedModeEnginePeriod(dst_fmt.0, &mut def, &mut fund, &mut min, &mut max)
+                .is_ok()
+                && fund > 0
+            {
+                // The smallest supported period of at least 5 ms: short enough to
+                // keep the copy close, long enough not to busy the CPU.
+                let want = rate / 200;
+                let period = (want.div_ceil(fund) * fund)
+                    .clamp(min, max.max(min))
+                    .min(def.max(min));
+                if c3
+                    .InitializeSharedAudioStream(
+                        AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+                        period,
+                        dst_fmt.0,
+                        None,
+                    )
+                    .is_ok()
+                {
+                    return Ok((client, period, true));
+                }
+            }
+        }
+    }
+    // A client can only be set up once, so start over for the normal path.
+    let client: IAudioClient = dev.Activate(CLSCTX_ALL, None)?;
+    client.Initialize(
+        AUDCLNT_SHAREMODE_SHARED,
+        AUDCLNT_STREAMFLAGS_EVENTCALLBACK
+            | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM
+            | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
+        0,
+        0,
+        fmt,
+        None,
+    )?;
+    let mut period_hns = 0i64;
+    client.GetDevicePeriod(Some(&mut period_hns), None)?;
+    let period = ((period_hns.max(10_000) as u64 * rate as u64) / 10_000_000) as u32;
+    Ok((client, period, false))
 }
 
 /// For the --check-mirror command: makes sure both devices open with the
@@ -311,7 +384,7 @@ pub fn probe(from: &str, to: &str) -> Result<String, String> {
             AUDCLNT_STREAMFLAGS_EVENTCALLBACK
                 | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM
                 | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
-            RENDER_MS * 10_000,
+            300_000,
             0,
             fmt.0,
             None,
