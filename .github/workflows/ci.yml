@@ -14,7 +14,8 @@ env:
 jobs:
   core-tests:
     name: Core tests (Linux)
-    runs-on: ubuntu-latest
+    # The oldest supported runner, so the Linux binary runs on older distros too.
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
