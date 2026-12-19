@@ -1,0 +1,298 @@
+//! Talking to the Linux sound server. PipeWire (and PulseAudio) both answer
+//! `pactl`, whose JSON output is parsed here. Each call is a short process,
+//! run only on a hotkey or every couple of seconds, so it costs next to
+//! nothing and needs no native libraries.
+
+use crate::core::devices::DeviceInfo;
+use crate::core::mixer::{normalize_exe, SessionInfo};
+use serde_json::Value;
+use std::process::Command;
+
+/// 100% in the sound server's volume units.
+const NORM: f64 = 65536.0;
+
+/// One app's stream (a "sink input").
+#[derive(Debug, Clone, PartialEq)]
+pub struct Stream {
+    pub index: u32,
+    pub info: SessionInfo,
+    pub level: f32,
+    pub muted: bool,
+    /// The output device it plays on.
+    pub sink: u32,
+    /// Set for streams that Fader itself made (dual output).
+    pub owner_module: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Sink {
+    pub index: u32,
+    pub name: String,
+    pub description: String,
+    pub level: f32,
+    pub muted: bool,
+}
+
+fn level_of(v: &Value) -> f32 {
+    let Some(chans) = v.get("volume").and_then(Value::as_object) else {
+        return 1.0;
+    };
+    let vals: Vec<f64> = chans
+        .values()
+        .filter_map(|c| c.get("value").and_then(Value::as_f64))
+        .collect();
+    if vals.is_empty() {
+        return 1.0;
+    }
+    (vals.iter().cloned().fold(0.0, f64::max) / NORM) as f32
+}
+
+fn prop<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
+    v.get("properties")
+        .and_then(|p| p.get(key))
+        .and_then(Value::as_str)
+}
+
+/// Parses `pactl -f json list sink-inputs`.
+pub fn parse_streams(json: &str) -> Vec<Stream> {
+    let Ok(Value::Array(items)) = serde_json::from_str::<Value>(json) else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|v| {
+            let index = v.get("index")?.as_u64()? as u32;
+            // Notification sounds come tagged as events.
+            let system = prop(v, "media.role") == Some("event") || prop(v, "event.id").is_some();
+            let exe = prop(v, "application.process.binary")
+                .map(normalize_exe)
+                .filter(|e| !e.is_empty())
+                .or_else(|| prop(v, "application.name").map(|n| n.to_ascii_lowercase()))?;
+            let pid = prop(v, "application.process.id")
+                .and_then(|p| p.parse().ok())
+                .unwrap_or(0);
+            Some(Stream {
+                index,
+                info: SessionInfo {
+                    pid,
+                    exe: if system { String::new() } else { exe },
+                    system,
+                },
+                level: level_of(v),
+                muted: v.get("mute").and_then(Value::as_bool).unwrap_or(false),
+                sink: v.get("sink").and_then(Value::as_u64).unwrap_or(0) as u32,
+                owner_module: v
+                    .get("owner_module")
+                    .and_then(Value::as_u64)
+                    .map(|m| m as u32),
+            })
+        })
+        .collect()
+}
+
+/// Parses `pactl -f json list sinks`, leaving out Fader's own combined device.
+pub fn parse_sinks(json: &str) -> Vec<Sink> {
+    parse_all_sinks(json)
+        .into_iter()
+        .filter(|s| s.name != DUAL_SINK)
+        .collect()
+}
+
+fn parse_all_sinks(json: &str) -> Vec<Sink> {
+    let Ok(Value::Array(items)) = serde_json::from_str::<Value>(json) else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|v| {
+            let name = v.get("name")?.as_str()?.to_string();
+            Some(Sink {
+                index: v.get("index")?.as_u64()? as u32,
+                description: v
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .unwrap_or(&name)
+                    .to_string(),
+                name,
+                level: level_of(v),
+                muted: v.get("mute").and_then(Value::as_bool).unwrap_or(false),
+            })
+        })
+        .collect()
+}
+
+/// The name of the combined device Fader makes for dual output.
+pub const DUAL_SINK: &str = "fader_dual";
+
+fn pactl(args: &[&str]) -> Result<String, String> {
+    let out = Command::new("pactl").args(args).output().map_err(|e| {
+        format!("pactl isn't available ({e}). Install pulseaudio-utils or pipewire-pulse.")
+    })?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
+pub fn streams() -> Vec<Stream> {
+    pactl(&["-f", "json", "list", "sink-inputs"])
+        .map(|j| parse_streams(&j))
+        .unwrap_or_default()
+}
+
+pub fn sinks() -> Vec<Sink> {
+    pactl(&["-f", "json", "list", "sinks"])
+        .map(|j| parse_sinks(&j))
+        .unwrap_or_default()
+}
+
+/// Level and mute of any output device, Fader's combined one included.
+pub fn sink_state(name: &str) -> Option<(f32, bool)> {
+    let json = pactl(&["-f", "json", "list", "sinks"]).ok()?;
+    parse_all_sinks(&json)
+        .into_iter()
+        .find(|s| s.name == name)
+        .map(|s| (s.level, s.muted))
+}
+
+pub fn devices(sinks: &[Sink]) -> Vec<DeviceInfo> {
+    sinks
+        .iter()
+        .map(|s| DeviceInfo {
+            id: s.name.clone(),
+            name: s.description.clone(),
+        })
+        .collect()
+}
+
+pub fn default_sink() -> Option<String> {
+    pactl(&["get-default-sink"])
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+fn pct(level: f32) -> String {
+    format!("{}", ((level.clamp(0.0, 1.0) as f64) * NORM).round() as u32)
+}
+
+pub fn set_stream_level(index: u32, level: f32) -> Result<(), String> {
+    pactl(&["set-sink-input-volume", &index.to_string(), &pct(level)]).map(|_| ())
+}
+
+pub fn set_stream_mute(index: u32, mute: bool) -> Result<(), String> {
+    pactl(&[
+        "set-sink-input-mute",
+        &index.to_string(),
+        if mute { "1" } else { "0" },
+    ])
+    .map(|_| ())
+}
+
+pub fn set_sink_level(name: &str, level: f32) -> Result<(), String> {
+    pactl(&["set-sink-volume", name, &pct(level)]).map(|_| ())
+}
+
+pub fn set_sink_mute(name: &str, mute: bool) -> Result<(), String> {
+    pactl(&["set-sink-mute", name, if mute { "1" } else { "0" }]).map(|_| ())
+}
+
+pub fn set_default_sink(name: &str) -> Result<(), String> {
+    pactl(&["set-default-sink", name]).map(|_| ())
+}
+
+pub fn move_stream(index: u32, sink: &str) -> Result<(), String> {
+    pactl(&["move-sink-input", &index.to_string(), sink]).map(|_| ())
+}
+
+/// The combined device's module, if one is loaded (from an earlier run too).
+pub fn dual_module() -> Option<u32> {
+    let out = pactl(&["-f", "json", "list", "modules"]).ok()?;
+    let Ok(Value::Array(items)) = serde_json::from_str::<Value>(&out) else {
+        return None;
+    };
+    items.iter().find_map(|m| {
+        let is_dual = m.get("name").and_then(Value::as_str) == Some("module-combine-sink")
+            && m.get("argument")
+                .and_then(Value::as_str)
+                .is_some_and(|a| a.contains(DUAL_SINK));
+        if is_dual {
+            m.get("index").and_then(Value::as_u64).map(|i| i as u32)
+        } else {
+            None
+        }
+    })
+}
+
+/// Dual output on Linux: one combined device that feeds both outputs from
+/// the same audio, so they stay in step (the sound server corrects the
+/// clocks). Returns the module to unload when it's turned off.
+pub fn start_dual(from: &str, to: &str) -> Result<u32, String> {
+    if let Some(old) = dual_module() {
+        let _ = pactl(&["unload-module", &old.to_string()]);
+    }
+    let args = format!("sink_name={DUAL_SINK} slaves={from},{to} sink_properties=device.description=Fader-dual-output");
+    let module = pactl(&["load-module", "module-combine-sink", &args])?;
+    module
+        .trim()
+        .parse::<u32>()
+        .map_err(|_| format!("Unexpected answer from the sound server: {module}"))
+}
+
+pub fn stop_dual(module: u32) {
+    let _ = pactl(&["unload-module", &module.to_string()]);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const STREAMS: &str = include_str!("../../tests/fixtures/sink-inputs.json");
+    const SINKS: &str = include_str!("../../tests/fixtures/sinks.json");
+
+    #[test]
+    fn reads_app_streams() {
+        let s = parse_streams(STREAMS);
+        assert_eq!(s.len(), 2);
+        let spotify = s.iter().find(|x| x.info.exe == "spotify").unwrap();
+        assert!(spotify.info.pid > 0);
+        assert_eq!(spotify.level, 1.0);
+        assert!(!spotify.muted);
+        assert!(s.iter().any(|x| x.info.exe == "discord"));
+    }
+
+    #[test]
+    fn reads_devices() {
+        let s = parse_sinks(SINKS);
+        assert_eq!(
+            s.iter().map(|x| x.description.as_str()).collect::<Vec<_>>(),
+            ["Headphones", "Speakers"]
+        );
+        assert_eq!(devices(&s)[0].id, "headphones");
+    }
+
+    #[test]
+    fn levels_and_events() {
+        let json = r#"[{"index":5,"sink":1,"mute":true,"owner_module":7,
+            "volume":{"front-left":{"value":32768},"front-right":{"value":16384}},
+            "properties":{"application.name":"Firefox","media.role":"event"}},
+            {"index":6,"sink":1,"mute":false,"volume":{"mono":{"value":49152}},
+            "properties":{"application.name":"Steam","application.process.binary":"/usr/bin/Steam"}},
+            {"index":8,"properties":{}}]"#;
+        let s = parse_streams(json);
+        assert_eq!(s.len(), 2, "a stream with no app name is skipped");
+        assert!(s[0].info.system && s[0].muted);
+        assert_eq!(s[0].level, 0.5, "the louder channel counts");
+        assert_eq!(s[0].owner_module, Some(7));
+        assert_eq!(s[1].info.exe, "steam");
+        assert_eq!(s[1].level, 0.75);
+        assert!(parse_streams("not json").is_empty());
+    }
+
+    #[test]
+    fn volume_units() {
+        assert_eq!(pct(0.5), "32768");
+        assert_eq!(pct(1.5), "65536");
+    }
+}

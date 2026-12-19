@@ -196,6 +196,60 @@ pub fn name_from_vk(vk: u32) -> String {
     }
 }
 
+/// The X11 keysym for a Windows virtual-key code, for grabbing hotkeys on Linux.
+pub fn x11_keysym(vk: u32) -> Option<u32> {
+    Some(match vk {
+        0x41..=0x5A => vk + 0x20, // letters: lowercase keysyms
+        0x30..=0x39 => vk,
+        0x70..=0x87 => 0xFFBE + (vk - 0x70), // F1..F24
+        0x60..=0x69 => 0xFFB0 + (vk - 0x60), // keypad digits
+        0x6A => 0xFFAA,
+        0x6B => 0xFFAB,
+        0x6D => 0xFFAD,
+        0x6E => 0xFFAE,
+        0x6F => 0xFFAF,
+        0x08 => 0xFF08,
+        0x09 => 0xFF09,
+        0x0D => 0xFF0D,
+        0x13 => 0xFF13,
+        0x14 => 0xFFE5,
+        0x1B => 0xFF1B,
+        0x20 => 0x20,
+        0x21 => 0xFF55,
+        0x22 => 0xFF56,
+        0x23 => 0xFF57,
+        0x24 => 0xFF50,
+        0x25 => 0xFF51,
+        0x26 => 0xFF52,
+        0x27 => 0xFF53,
+        0x28 => 0xFF54,
+        0x2C => 0xFF61,
+        0x2D => 0xFF63,
+        0x2E => 0xFFFF,
+        0x90 => 0xFF7F,
+        0x91 => 0xFF14,
+        0xAD => 0x1008FF12,
+        0xAE => 0x1008FF11,
+        0xAF => 0x1008FF13,
+        0xB0 => 0x1008FF17,
+        0xB1 => 0x1008FF16,
+        0xB2 => 0x1008FF15,
+        0xB3 => 0x1008FF14,
+        0xBA => 0x3B,
+        0xBB => 0x3D,
+        0xBC => 0x2C,
+        0xBD => 0x2D,
+        0xBE => 0x2E,
+        0xBF => 0x2F,
+        0xC0 => 0x60,
+        0xDB => 0x5B,
+        0xDC => 0x5C,
+        0xDD => 0x5D,
+        0xDE => 0x27,
+        _ => return None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -276,6 +330,16 @@ mod tests {
         );
         assert!(!Hotkey::parse("Space").unwrap().safe_to_take());
         assert!(Hotkey::parse("VolumeUp").unwrap().safe_to_take());
+    }
+
+    #[test]
+    fn every_named_key_has_an_x11_keysym() {
+        for (name, vk) in NAMED {
+            assert!(x11_keysym(*vk).is_some(), "{name}");
+        }
+        assert_eq!(x11_keysym(Hotkey::parse("F8").unwrap().vk), Some(0xFFC5));
+        assert_eq!(x11_keysym(b'M' as u32), Some(b'm' as u32));
+        assert_eq!(x11_keysym(0x07), None);
     }
 
     #[test]

@@ -164,6 +164,8 @@ pub struct GroupEditView {
 #[derive(Debug, Clone, PartialEq)]
 pub struct SettingsView {
     pub start_with_windows: bool,
+    /// "Start with Windows", or "Start when you log in" on Linux.
+    pub startup_title: String,
     pub popup: bool,
     pub version: String,
     /// The result of the last export or import.
@@ -176,12 +178,31 @@ pub struct Notice {
     pub error: bool,
 }
 
+/// One choice in a list page.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PickItem {
+    pub label: String,
+    pub detail: String,
+    pub selected: bool,
+}
+
+/// A page with a list to pick one thing from, for places that have no
+/// native popup menu (Linux).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PickerView {
+    pub title: String,
+    pub items: Vec<PickItem>,
+    /// Shown when the list is empty.
+    pub empty: String,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Screen {
     Mixer(MixerView),
     Groups(Vec<GroupSummary>),
     Group(GroupEditView),
     Settings(SettingsView),
+    Picker(PickerView),
 }
 
 /// Text width in DIPs. Windows asks DirectWrite; tests use an estimate.
@@ -228,6 +249,7 @@ pub enum Hit {
     OpenFile,
     Export,
     Import,
+    Pick(usize),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -357,6 +379,7 @@ pub fn layout(screen: &Screen, theme: &Theme, ui: &Interaction, m: &dyn Measure)
         Screen::Groups(g) => layout_groups(&mut l, g, theme, ui, m),
         Screen::Group(g) => layout_group(&mut l, g, theme, ui, m),
         Screen::Settings(v) => layout_settings(&mut l, v, theme, ui),
+        Screen::Picker(v) => layout_picker(&mut l, v, theme, ui),
     }
     // Background goes first.
     l.prims.insert(
@@ -659,8 +682,8 @@ fn layout_settings(l: &mut Layout, v: &SettingsView, t: &Theme, ui: &Interaction
     let row_h = 64.0;
     let rows = [
         (
-            "Start with Windows",
-            "Open Fader in the tray when you sign in",
+            v.startup_title.as_str(),
+            "Open Fader in the background when you sign in",
             v.start_with_windows,
             Hit::StartupSwitch,
         ),
@@ -829,6 +852,91 @@ fn layout_settings(l: &mut Layout, v: &SettingsView, t: &Theme, ui: &Interaction
         align: Align::Left,
     });
     l.height = y + 26.0 + PAD;
+}
+
+fn layout_picker(l: &mut Layout, v: &PickerView, t: &Theme, ui: &Interaction) {
+    let header = page_header(l, t, ui, &v.title);
+    let w = WIDTH - 2.0 * PAD;
+    let mut y = header.bottom() + 10.0;
+    let row_h = 52.0;
+    let card = Rect::new(PAD, y, w, row_h * v.items.len().max(1) as f32);
+    l.prims.push(Prim::Rect {
+        r: card,
+        radius: 10.0,
+        fill: t.card,
+        stroke: Some(t.border),
+    });
+    if v.items.is_empty() {
+        l.prims.push(Prim::Text {
+            r: card,
+            text: v.empty.clone(),
+            size: 12.5,
+            bold: false,
+            color: t.text2,
+            align: Align::Center,
+        });
+    }
+    let accent = channel_color("", 0);
+    for (i, item) in v.items.iter().enumerate() {
+        let row = Rect::new(card.x, card.y + i as f32 * row_h, card.w, row_h);
+        let hit = Hit::Pick(i);
+        if ui.hover == Some(hit) {
+            l.prims.push(Prim::Rect {
+                r: row.grow(-4.0, -3.0),
+                radius: 8.0,
+                fill: t.card_hover,
+                stroke: None,
+            });
+        }
+        if i > 0 {
+            l.prims.push(Prim::Rect {
+                r: Rect::new(row.x + 14.0, row.y, row.w - 28.0, 1.0),
+                radius: 0.0,
+                fill: t.border,
+                stroke: None,
+            });
+        }
+        let text_w = row.w - 60.0;
+        if item.detail.is_empty() {
+            l.prims.push(Prim::Text {
+                r: Rect::new(row.x + 16.0, row.y, text_w, row.h),
+                text: item.label.clone(),
+                size: 13.5,
+                bold: item.selected,
+                color: t.text,
+                align: Align::Left,
+            });
+        } else {
+            l.prims.push(Prim::Text {
+                r: Rect::new(row.x + 16.0, row.y + 8.0, text_w, 20.0),
+                text: item.label.clone(),
+                size: 13.5,
+                bold: item.selected,
+                color: t.text,
+                align: Align::Left,
+            });
+            l.prims.push(Prim::Text {
+                r: Rect::new(row.x + 16.0, row.y + 27.0, text_w, 17.0),
+                text: item.detail.clone(),
+                size: 11.5,
+                bold: false,
+                color: t.text2,
+                align: Align::Left,
+            });
+        }
+        if item.selected {
+            l.prims.push(Prim::Circle {
+                cx: row.right() - 24.0,
+                cy: row.center_y(),
+                radius: 5.0,
+                fill: accent,
+                stroke: None,
+            });
+        }
+        l.hits.push((row, hit));
+    }
+    y = card.bottom() + PAD;
+    l.height = y;
 }
 
 fn layout_groups(
@@ -1729,6 +1837,7 @@ mod tests {
     fn settings_page() {
         let v = SettingsView {
             start_with_windows: false,
+            startup_title: "Start with Windows".into(),
             popup: true,
             version: "Fader 0.1.0".into(),
             message: Some(Notice {

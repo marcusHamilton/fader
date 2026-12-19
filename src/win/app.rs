@@ -1131,7 +1131,8 @@ impl App {
             None => (Page::Mixer, None, None, None, None, false),
         };
         match page {
-            Page::Mixer => {
+            // Windows uses native menus, so list pages never open here.
+            Page::Mixer | Page::Picker(_) => {
                 let list = audio::sessions(&self.en, &mut self.names);
                 let focused = self.front_exe(&list);
                 let m = Matcher::new(&self.config.channels);
@@ -1228,6 +1229,7 @@ impl App {
             ),
             Page::Settings => Screen::Settings(SettingsView {
                 start_with_windows: self.config.start_with_windows,
+                startup_title: "Start with Windows".into(),
                 popup: self.config.osd,
                 version: format!("Fader {}", env!("CARGO_PKG_VERSION")),
                 message: self.settings_notice.clone(),
@@ -1384,6 +1386,7 @@ impl App {
                 true
             }
             UiCmd::Edit(e) => self.edit(e),
+            UiCmd::Picked(_, _) => true,
             UiCmd::Export => {
                 let owner = self.flyout.as_ref().map(|f| f.hwnd).unwrap_or(self.hwnd);
                 if let Some(path) = ui::file_dialog(

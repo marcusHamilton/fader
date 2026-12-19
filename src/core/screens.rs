@@ -1,0 +1,272 @@
+//! Turning settings plus what's playing into the window's screens, and the
+//! level maths behind every hotkey and slider. Shared by Windows and Linux,
+//! which only supply the list of playing apps.
+
+use crate::core::config::{Action, AppRule, Config};
+use crate::core::controller::Controller;
+use crate::core::edit::{rule_label, KeyKind};
+use crate::core::mixer::{step_level, ChannelLevels, Matcher, SessionInfo};
+use crate::core::view::{
+    pretty_app, summarize_apps, ChannelView, GroupEditView, GroupSummary, MirrorView, MixerView,
+    Notice, SettingsView, Slot,
+};
+
+/// One app playing now, with its level.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Playing {
+    pub info: SessionInfo,
+    pub level: f32,
+    pub muted: bool,
+}
+
+/// Which of `playing` belong to channel `c`.
+pub fn channel_hits(
+    config: &Config,
+    c: usize,
+    playing: &[Playing],
+    focused: Option<&str>,
+) -> Vec<usize> {
+    let m = Matcher::new(&config.channels);
+    playing
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| m.channel_matches(c, &p.info, focused))
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// A channel's level: what a hotkey last set it to, otherwise its first app's.
+pub fn channel_level(
+    config: &Config,
+    levels: &ChannelLevels,
+    c: usize,
+    playing: &[Playing],
+    hits: &[usize],
+) -> Option<(f32, bool)> {
+    let focused_rule = config.channels[c].apps.contains(&AppRule::Focused);
+    levels
+        .get(c)
+        .filter(|_| !focused_rule)
+        .or_else(|| hits.first().map(|&i| (playing[i].level, playing[i].muted)))
+}
+
+/// What a level action does to (level, muted).
+pub fn apply_action(action: Action, (cur, muted): (f32, bool), step: u8) -> (f32, bool) {
+    match action {
+        Action::Up(_) => (step_level(cur, step, true), false),
+        Action::Down(_) => (step_level(cur, step, false), muted),
+        Action::Set(_, v) => (v as f32 / 100.0, muted),
+        _ => (cur, !muted),
+    }
+}
+
+pub fn key_label(config: &Config, c: usize, kind: KeyKind) -> Option<String> {
+    config.key_for(c, kind).map(|h| h.to_string())
+}
+
+/// The mixer page. `system_label` is what the OS's own sounds are called.
+pub fn mixer_view(
+    config: &Config,
+    levels: &ChannelLevels,
+    playing: &[Playing],
+    focused: Option<&str>,
+    output: String,
+    mirror: MirrorView,
+    system_label: &str,
+) -> MixerView {
+    let mut channels = Vec::new();
+    for (c, ch) in config.channels.iter().enumerate() {
+        let hits = channel_hits(config, c, playing, focused);
+        let mut names: Vec<String> = Vec::new();
+        for &i in &hits {
+            let p = &playing[i];
+            let n = if p.info.system {
+                system_label.to_string()
+            } else {
+                pretty_app(&p.info.exe)
+            };
+            if !names.contains(&n) {
+                names.push(n);
+            }
+        }
+        let (level, muted) = channel_level(config, levels, c, playing, &hits)
+            .or(ch.volume.map(|v| (v as f32 / 100.0, false)))
+            .unwrap_or((1.0, false));
+        let mut detail = summarize_apps(&names);
+        let keys: Vec<String> = [KeyKind::Quieter, KeyKind::Louder]
+            .iter()
+            .filter_map(|k| key_label(config, c, *k))
+            .collect();
+        if !keys.is_empty() {
+            detail = format!("{detail}  ·  {}", keys.join(" "));
+        }
+        channels.push(ChannelView {
+            name: ch.name.clone(),
+            detail,
+            level,
+            muted,
+        });
+    }
+    MixerView {
+        output,
+        channels,
+        mirror,
+    }
+}
+
+pub fn groups_view(config: &Config) -> Vec<GroupSummary> {
+    config
+        .channels
+        .iter()
+        .enumerate()
+        .map(|(c, ch)| GroupSummary {
+            name: ch.name.clone(),
+            apps: ch
+                .apps
+                .iter()
+                .map(rule_label)
+                .collect::<Vec<_>>()
+                .join(", "),
+            keys: config
+                .keys_mentioning(c)
+                .iter()
+                .map(|h| h.to_string())
+                .collect::<Vec<_>>()
+                .join("  "),
+        })
+        .collect()
+}
+
+/// The group editor for channel `c`, with the window's typing and recording state.
+pub fn group_view(config: &Config, c: usize, ctl: &Controller) -> Option<GroupEditView> {
+    let ch = config.channels.get(c)?;
+    let start = match ctl.drag {
+        Some((Slot::Start, v)) => Some(v),
+        _ => ch.volume.map(|v| v as f32 / 100.0),
+    };
+    Some(GroupEditView {
+        index: c,
+        name: ctl.editing_name.clone().unwrap_or_else(|| ch.name.clone()),
+        editing_name: ctl.editing_name.is_some(),
+        apps: ch.apps.iter().map(rule_label).collect(),
+        start,
+        keys: KeyKind::ALL.map(|k| key_label(config, c, k)),
+        recording: ctl.recording,
+        error: ctl.error.clone(),
+        confirm_delete: ctl.confirm_delete,
+    })
+}
+
+pub fn settings_view(config: &Config, startup_title: &str, notice: Option<Notice>) -> SettingsView {
+    SettingsView {
+        start_with_windows: config.start_with_windows,
+        startup_title: startup_title.into(),
+        popup: config.osd,
+        version: format!("Fader {}", env!("CARGO_PKG_VERSION")),
+        message: notice,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::config::{Target, DEFAULT_CONFIG};
+    use crate::core::view::Theme;
+
+    fn p(exe: &str, level: f32) -> Playing {
+        Playing {
+            info: SessionInfo {
+                pid: 1,
+                exe: exe.into(),
+                system: false,
+            },
+            level,
+            muted: false,
+        }
+    }
+
+    #[test]
+    fn mixer_lists_apps_and_keys() {
+        let c = Config::parse(DEFAULT_CONFIG).unwrap();
+        let playing = vec![
+            p("chrome", 0.3),
+            p("discord", 0.6),
+            p("spotify", 0.3),
+            Playing {
+                info: SessionInfo {
+                    pid: 0,
+                    exe: String::new(),
+                    system: true,
+                },
+                level: 1.0,
+                muted: false,
+            },
+        ];
+        let mirror = MirrorView {
+            device: None,
+            on: false,
+            level: 1.0,
+            muted: false,
+        };
+        let v = mixer_view(
+            &c,
+            &ChannelLevels::default(),
+            &playing,
+            None,
+            "Headphones".into(),
+            mirror,
+            "System sounds",
+        );
+        assert_eq!(v.channels[0].detail, "Chrome, Spotify +1  ·  F7 F8");
+        assert_eq!(v.channels[0].level, 0.3);
+        assert_eq!(v.channels[1].detail, "Discord  ·  Shift+F7 Shift+F8");
+    }
+
+    #[test]
+    fn remembered_level_wins() {
+        let c = Config::parse(DEFAULT_CONFIG).unwrap();
+        let mut levels = ChannelLevels::default();
+        levels.remember(&c.channels[0], 0, 0.8, true);
+        let playing = vec![p("chrome", 0.3)];
+        let hits = channel_hits(&c, 0, &playing, None);
+        assert_eq!(
+            channel_level(&c, &levels, 0, &playing, &hits),
+            Some((0.8, true))
+        );
+    }
+
+    #[test]
+    fn actions() {
+        let t = Target::Channel(0);
+        assert_eq!(
+            apply_action(Action::Up(t), (0.47, true), 5),
+            (0.5, false),
+            "up unmutes"
+        );
+        assert_eq!(apply_action(Action::Down(t), (0.5, true), 5), (0.45, true));
+        assert_eq!(
+            apply_action(Action::ToggleMute(t), (0.5, false), 5),
+            (0.5, true)
+        );
+        assert_eq!(
+            apply_action(Action::Set(t, 20), (0.5, false), 5),
+            (0.2, false)
+        );
+    }
+
+    #[test]
+    fn group_editor_uses_window_state() {
+        let c = Config::parse(DEFAULT_CONFIG).unwrap();
+        let mut ctl = Controller::new(Theme::DARK);
+        ctl.editing_name = Some("Chat".into());
+        ctl.drag = Some((Slot::Start, 0.4));
+        let g = group_view(&c, 1, &ctl).unwrap();
+        assert_eq!(
+            (g.name.as_str(), g.editing_name, g.start),
+            ("Chat", true, Some(0.4))
+        );
+        assert_eq!(g.keys[0].as_deref(), Some("Shift+F8"));
+        assert!(group_view(&c, 9, &ctl).is_none());
+        assert!(groups_view(&c)[1].keys.contains("Shift+F8"));
+    }
+}

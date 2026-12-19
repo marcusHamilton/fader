@@ -42,9 +42,18 @@ pub enum Edit {
     SetPopup(bool),
 }
 
+/// What the OS's own sounds are called.
+pub const SYSTEM_SOUNDS: &str = if cfg!(windows) {
+    "Windows sounds"
+} else {
+    "System sounds"
+};
+
 pub fn rule_text(r: &AppRule) -> String {
     match r {
-        AppRule::Exe(e) => format!("{e}.exe"),
+        // Program names end in .exe only on Windows.
+        AppRule::Exe(e) if cfg!(windows) => format!("{e}.exe"),
+        AppRule::Exe(e) => e.clone(),
         AppRule::Focused => "@focused".into(),
         AppRule::Other => "@other".into(),
         AppRule::System => "@system".into(),
@@ -57,7 +66,7 @@ pub fn rule_label(r: &AppRule) -> String {
         AppRule::Exe(e) => crate::core::view::pretty_app(e),
         AppRule::Focused => "Window in front".into(),
         AppRule::Other => "Everything else".into(),
-        AppRule::System => "Windows sounds".into(),
+        AppRule::System => SYSTEM_SOUNDS.into(),
     }
 }
 

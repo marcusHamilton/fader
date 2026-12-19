@@ -5,8 +5,13 @@ fn main() {
     std::process::exit(fader::win::app::run(std::env::args().skip(1).collect()));
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 fn main() {
-    eprintln!("Fader runs on Windows. On other systems only the tests build.");
+    std::process::exit(fader::linux::app::run(std::env::args().skip(1).collect()));
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn main() {
+    eprintln!("Fader runs on Windows and Linux.");
     std::process::exit(1);
 }

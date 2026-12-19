@@ -6,4 +6,5 @@ pub mod drift;
 pub mod edit;
 pub mod hotkey;
 pub mod mixer;
+pub mod screens;
 pub mod view;

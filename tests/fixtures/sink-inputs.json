@@ -1,0 +1,122 @@
+[
+ {
+  "index": 67,
+  "driver": "PipeWire",
+  "owner_module": null,
+  "client": "65",
+  "sink": 39,
+  "sample_specification": "s16le 2ch 48000Hz",
+  "channel_map": "front-left,front-right",
+  "format": "pcm, format.sample_format = \"\\\"s16le\\\"\"  format.rate = \"48000\"  format.channels = \"2\"  format.channel_map = \"\\\"front-left,front-right\\\"\"",
+  "corked": false,
+  "mute": false,
+  "volume": {
+   "front-left": {
+    "value": 65536,
+    "value_percent": "100%",
+    "db": "0.00 dB"
+   },
+   "front-right": {
+    "value": 65536,
+    "value_percent": "100%",
+    "db": "0.00 dB"
+   }
+  },
+  "balance": 0.0,
+  "buffer_latency_usec": 0.0,
+  "sink_latency_usec": 0.0,
+  "resample_method": "PipeWire",
+  "properties": {
+   "client.api": "pipewire-pulse",
+   "pulse.server.type": "unix",
+   "application.process.binary": "spotify",
+   "application.name": "Spotify",
+   "media.format": "WAV (Microsoft)",
+   "media.name": "/tmp/snd/tone.wav",
+   "application.process.id": "5402",
+   "application.language": "C",
+   "node.rate": "1/48000",
+   "node.latency": "8192/48000",
+   "stream.is-live": "true",
+   "node.name": "Spotify",
+   "node.want-driver": "true",
+   "node.autoconnect": "true",
+   "media.class": "Stream/Output/Audio",
+   "adapt.follower.spa-node": "",
+   "object.register": "false",
+   "factory.id": "6",
+   "clock.quantum-limit": "8192",
+   "factory.mode": "split",
+   "audio.adapt.follower": "",
+   "library.name": "audioconvert/libspa-audioconvert",
+   "client.id": "50",
+   "object.id": "52",
+   "object.serial": "67",
+   "pulse.attr.maxlength": "4194304",
+   "pulse.attr.tlength": "384000",
+   "pulse.attr.prebuf": "380164",
+   "pulse.attr.minreq": "3840",
+   "module-stream-restore.id": "sink-input-by-application-name:Spotify"
+  }
+ },
+ {
+  "index": 68,
+  "driver": "PipeWire",
+  "owner_module": null,
+  "client": "66",
+  "sink": 39,
+  "sample_specification": "s16le 2ch 48000Hz",
+  "channel_map": "front-left,front-right",
+  "format": "pcm, format.sample_format = \"\\\"s16le\\\"\"  format.rate = \"48000\"  format.channels = \"2\"  format.channel_map = \"\\\"front-left,front-right\\\"\"",
+  "corked": false,
+  "mute": false,
+  "volume": {
+   "front-left": {
+    "value": 65536,
+    "value_percent": "100%",
+    "db": "0.00 dB"
+   },
+   "front-right": {
+    "value": 65536,
+    "value_percent": "100%",
+    "db": "0.00 dB"
+   }
+  },
+  "balance": 0.0,
+  "buffer_latency_usec": 0.0,
+  "sink_latency_usec": 0.0,
+  "resample_method": "PipeWire",
+  "properties": {
+   "client.api": "pipewire-pulse",
+   "pulse.server.type": "unix",
+   "application.process.binary": "discord",
+   "application.name": "Discord",
+   "media.format": "WAV (Microsoft)",
+   "media.name": "/tmp/snd/tone.wav",
+   "application.process.id": "5400",
+   "application.language": "C",
+   "node.rate": "1/48000",
+   "node.latency": "8192/48000",
+   "stream.is-live": "true",
+   "node.name": "Discord",
+   "node.want-driver": "true",
+   "node.autoconnect": "true",
+   "media.class": "Stream/Output/Audio",
+   "adapt.follower.spa-node": "",
+   "object.register": "false",
+   "factory.id": "6",
+   "clock.quantum-limit": "8192",
+   "factory.mode": "split",
+   "audio.adapt.follower": "",
+   "library.name": "audioconvert/libspa-audioconvert",
+   "client.id": "51",
+   "object.id": "53",
+   "object.serial": "68",
+   "pulse.attr.maxlength": "4194304",
+   "pulse.attr.tlength": "384000",
+   "pulse.attr.prebuf": "380164",
+   "pulse.attr.minreq": "3840",
+   "module-stream-restore.id": "sink-input-by-application-name:Discord"
+  }
+ }
+]

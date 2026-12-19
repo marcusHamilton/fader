@@ -21,6 +21,8 @@ pub enum UiCmd {
     Export,
     Import,
     AddAppMenu(usize),
+    /// Something was chosen on a list page.
+    Picked(Pick, usize),
     Edit(Edit),
     /// Hotkeys must be off while a new key is being recorded.
     Recording(bool),
@@ -34,6 +36,25 @@ pub enum Page {
     Groups,
     Group(usize),
     Settings,
+    Picker(Pick),
+}
+
+/// What a list page is choosing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pick {
+    Output,
+    /// An app to add to group `c`.
+    App(usize),
+}
+
+impl Pick {
+    /// The page to go back to.
+    fn parent(self) -> Page {
+        match self {
+            Pick::Output => Page::Mixer,
+            Pick::App(c) => Page::Group(c),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,6 +99,8 @@ pub struct Controller {
     pub recording: Option<KeyKind>,
     pub error: Option<String>,
     pub confirm_delete: bool,
+    /// Where the pointer last was, for platforms whose clicks don't say.
+    pub pointer: Option<(f32, f32)>,
     /// Mouse wheel movement not yet turned into a step.
     wheel: i32,
 }
@@ -95,6 +118,7 @@ impl Controller {
             recording: None,
             error: None,
             confirm_delete: false,
+            pointer: None,
             wheel: 0,
         }
     }
@@ -156,6 +180,14 @@ impl Controller {
         }
     }
 
+    fn parent(&self) -> Page {
+        match self.page {
+            Page::Group(_) => Page::Groups,
+            Page::Picker(p) => p.parent(),
+            _ => Page::Mixer,
+        }
+    }
+
     fn go(&mut self, page: Page, cmds: &mut Vec<UiCmd>) {
         self.finish_editing(cmds);
         if self.recording.take().is_some() {
@@ -166,6 +198,13 @@ impl Controller {
         self.error = None;
         self.ui = Interaction::default();
         cmds.push(UiCmd::Refresh);
+    }
+
+    /// Shows a list page. The app gives it a `Screen::Picker` on the refresh.
+    pub fn open_picker(&mut self, p: Pick) -> Vec<UiCmd> {
+        let mut cmds = Vec::new();
+        self.go(Page::Picker(p), &mut cmds);
+        cmds
     }
 
     /// The window is closing (clicked away or Esc on the mixer). Finishes
@@ -188,6 +227,7 @@ impl Controller {
 
     pub fn mouse_move(&mut self, x: f32, y: f32, m: &dyn Measure) -> Out {
         let mut out = Out::default();
+        self.pointer = Some((x, y));
         if let Some((slot, _)) = self.drag {
             if let Some(v) = self.layout.as_ref().and_then(|l| l.slider_value(slot, x)) {
                 self.drag = Some((slot, v));
@@ -203,6 +243,7 @@ impl Controller {
     pub fn mouse_leave(&mut self, m: &dyn Measure) -> Out {
         let mut out = Out::default();
         if self.drag.is_none() {
+            self.pointer = None;
             self.set_hover(None, m, &mut out);
         }
         out
@@ -251,12 +292,14 @@ impl Controller {
             }
             Some(Hit::EditGroups) => self.go(Page::Groups, cmds),
             Some(Hit::Back) => {
-                let to = if matches!(self.page, Page::Group(_)) {
-                    Page::Groups
-                } else {
-                    Page::Mixer
-                };
+                let to = self.parent();
                 self.go(to, cmds);
+            }
+            Some(Hit::Pick(i)) => {
+                if let Page::Picker(p) = self.page {
+                    cmds.push(UiCmd::Picked(p, i));
+                    self.go(p.parent(), cmds);
+                }
             }
             Some(Hit::AddGroup) => cmds.push(UiCmd::Edit(Edit::AddGroup)),
             Some(Hit::OpenGroup(i)) => self.go(Page::Group(i), cmds),
@@ -395,10 +438,11 @@ impl Controller {
                 cmds.push(UiCmd::Refresh);
             }
         } else if vk == VK_ESCAPE {
-            match self.page {
-                Page::Mixer => out.close = true,
-                Page::Groups | Page::Settings => self.go(Page::Mixer, cmds),
-                Page::Group(_) => self.go(Page::Groups, cmds),
+            if self.page == Page::Mixer {
+                out.close = true;
+            } else {
+                let to = self.parent();
+                self.go(to, cmds);
             }
         } else {
             out.handled = false;
@@ -629,5 +673,42 @@ mod tests {
         assert_eq!(c.cursor(), Cursor::Hand);
         assert!(c.mouse_leave(&Approx).redraw);
         assert_eq!(c.cursor(), Cursor::Arrow);
+    }
+
+    #[test]
+    fn list_page_picks_and_goes_back() {
+        let mut c = ctl(group_screen(), Page::Group(1));
+        let cmds = c.open_picker(Pick::App(1));
+        assert_eq!(c.page, Page::Picker(Pick::App(1)));
+        assert!(cmds.contains(&UiCmd::Refresh));
+        let picker = Screen::Picker(PickerView {
+            title: "Add an app".into(),
+            items: vec![
+                PickItem {
+                    label: "Game".into(),
+                    detail: "Playing now".into(),
+                    selected: false,
+                },
+                PickItem {
+                    label: "Spotify".into(),
+                    detail: String::new(),
+                    selected: false,
+                },
+            ],
+            empty: String::new(),
+        });
+        c.set_screen(picker, &Approx);
+        let (x, y) = center_of(&c, Hit::Pick(1));
+        let out = c.mouse_down(x, y);
+        assert_eq!(out.cmds[0], UiCmd::Picked(Pick::App(1), 1));
+        assert_eq!(c.page, Page::Group(1), "back to the group after picking");
+
+        c.open_picker(Pick::Output);
+        c.key(VK_ESCAPE, 0);
+        assert_eq!(
+            c.page,
+            Page::Mixer,
+            "Esc on the output list goes to the mixer"
+        );
     }
 }
