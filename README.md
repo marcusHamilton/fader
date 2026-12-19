@@ -3,14 +3,34 @@
 A small Windows tray app that does the three Voicemeeter Banana jobs most
 gamers use it for, without a virtual audio driver:
 
-- **Separate game and Discord volume**, changed with hotkeys while you play.
+- **Separate volume groups**, e.g. everything on one level and Discord on
+  another, changed with hotkeys (bare F keys or combos) while you play.
 - **Dual output**: everything on your headphones also plays on your speakers,
   with its own level, switched on and off with a hotkey.
 - **Split output**: send an app (say Discord) to one device and everything
   else to another.
 
-It's one ~800 KB exe, uses no driver, adds nothing to the sound path unless
+It's one ~900 KB exe, uses no driver, adds nothing to the sound path unless
 dual output is on, and idles at close to zero CPU.
+
+## The window
+
+Double-click the tray icon (or right-click > Open Fader) for a small panel
+above the tray, drawn with Windows' own Direct2D so it stays light:
+
+- **Mixer:** a slider and mute button per group, showing which apps are in it
+  right now and its hotkeys. Scroll over a group to nudge it. The pill at the
+  top switches your output device; dual output has its own switch and level.
+- **Edit groups:** make, rename and delete groups; add apps from what's
+  playing now, from an exe file, or a catch-all (everything else, the window
+  in front, Windows sounds); click a hotkey and press the new keys; set a
+  start level. Changes save as you make them.
+
+It follows Windows' light or dark mode and closes when you click away.
+
+`cargo run --example preview -- <regular font> <semibold font> <out dir>`
+draws the screens to PNG with the same layout code, for checking the design
+on any OS.
 
 ## How it works
 
@@ -51,20 +71,29 @@ dual output is on, and idles at close to zero CPU.
 
 The exe isn't code-signed, so SmartScreen will warn the first time.
 
-### Default hotkeys
+### Default groups and hotkeys
+
+Two groups to start: **Everything** (every app plus Windows sounds) and
+**Discord**. Apps that open later join their group at its current level.
 
 | Keys | Does |
 | --- | --- |
-| Ctrl+Alt+Up / Down | Game louder / quieter (the app in the front window) |
-| Ctrl+Alt+PageUp / PageDown | Discord louder / quieter |
-| Ctrl+Alt+Left | Game down, Discord up (hear your team) |
-| Ctrl+Alt+Right | Game up, Discord down |
-| Ctrl+Alt+Home / End | Mute game / mute Discord |
+| F7 / F8 | Everything quieter / louder |
+| Shift+F7 / Shift+F8 | Discord quieter / louder |
+| Ctrl+F7 / Ctrl+F8 | Mute Everything / mute Discord |
+| Ctrl+Alt+Left | Everything down, Discord up (hear your team) |
+| Ctrl+Alt+Right | Everything up, Discord down |
 | Ctrl+Alt+D | Dual output on or off |
 | Ctrl+Alt+O | Next output device in your list |
 | Ctrl+Alt+R | Reload settings |
 
-All of it is set in `fader.toml`, which explains itself. `fader.exe --check`
+A bare F key is taken from every app while Fader runs, so pick ones your
+games don't use. `up master`, `down master` and `mute master` change the
+Windows volume itself (which moves Discord too).
+
+Everything is also in `fader.toml`, which explains itself. Saving from the
+window rewrites that file without your own comments; the first time, your
+original is kept as `fader.backup.toml`. `fader.exe --check`
 tells you if a change has a mistake, and `fader.exe --apps` shows what's
 playing and which channel each app is in.
 

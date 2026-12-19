@@ -156,6 +156,8 @@ pub struct GroupEditView {
     pub keys: [Option<String>; 3],
     pub recording: Option<KeyKind>,
     pub error: Option<String>,
+    /// The delete button was pressed once and now asks to be pressed again.
+    pub confirm_delete: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -766,20 +768,39 @@ fn layout_groups(
 
 fn layout_group(l: &mut Layout, g: &GroupEditView, t: &Theme, ui: &Interaction, me: &dyn Measure) {
     let header = page_header(l, t, ui, &g.name);
-    let del = Rect::new(header.right() - 32.0, header.y + 2.0, 32.0, 32.0);
-    icon_button(
-        l,
-        t,
-        ui,
-        del,
-        Icon::Trash,
-        if ui.hover == Some(Hit::DeleteGroup) {
+    if g.confirm_delete {
+        let r = Rect::new(header.right() - 118.0, header.y + 2.0, 118.0, 32.0);
+        l.prims.push(Prim::Rect {
+            r,
+            radius: 16.0,
+            fill: DANGER,
+            stroke: None,
+        });
+        l.prims.push(Prim::Icon {
+            icon: Icon::Trash,
+            cx: r.x + 18.0,
+            cy: r.center_y(),
+            size: 12.0,
+            color: Color::hex(0xFFFFFF),
+        });
+        l.prims.push(Prim::Text {
+            r: Rect::new(r.x + 30.0, r.y, r.w - 34.0, r.h),
+            text: "Delete group".into(),
+            size: 12.5,
+            bold: true,
+            color: Color::hex(0xFFFFFF),
+            align: Align::Left,
+        });
+        l.hits.push((r, Hit::DeleteGroup));
+    } else {
+        let del = Rect::new(header.right() - 32.0, header.y + 2.0, 32.0, 32.0);
+        let color = if ui.hover == Some(Hit::DeleteGroup) {
             DANGER
         } else {
             t.text2
-        },
-        Hit::DeleteGroup,
-    );
+        };
+        icon_button(l, t, ui, del, Icon::Trash, color, Hit::DeleteGroup);
+    }
     let accent = channel_color(&g.name, g.index);
     let w = WIDTH - 2.0 * PAD;
     let mut y = header.bottom() + 8.0;
@@ -1351,6 +1372,7 @@ mod tests {
             keys: [Some("Shift+F8".into()), Some("Shift+F7".into()), None],
             recording,
             error: None,
+            confirm_delete: false,
         })
     }
 

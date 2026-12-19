@@ -432,6 +432,7 @@ fn main() {
             keys: [Some("Shift+F8".into()), Some("Shift+F7".into()), None],
             recording,
             error: None,
+            confirm_delete: false,
         })
     };
 

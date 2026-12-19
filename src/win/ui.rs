@@ -247,6 +247,33 @@ pub fn show_menu(hwnd: HWND, items: &[MenuItem]) -> u32 {
     }
 }
 
+/// The Windows "open file" box, for picking an app's exe.
+pub fn choose_exe(owner: HWND) -> Option<String> {
+    use windows::Win32::UI::Controls::Dialogs::{
+        GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OPENFILENAMEW,
+    };
+    let filter = wide("Apps (*.exe)\0*.exe\0");
+    let title = wide("Choose an app for this group");
+    let mut buf = vec![0u16; 1024];
+    let mut ofn = OPENFILENAMEW {
+        lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
+        hwndOwner: owner,
+        lpstrFilter: pcwstr(&filter),
+        lpstrFile: windows::core::PWSTR(buf.as_mut_ptr()),
+        nMaxFile: buf.len() as u32,
+        lpstrTitle: pcwstr(&title),
+        Flags: OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR,
+        ..Default::default()
+    };
+    unsafe {
+        if !GetOpenFileNameW(&mut ofn).as_bool() {
+            return None;
+        }
+    }
+    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    Some(String::from_utf16_lossy(&buf[..end]))
+}
+
 // ---------------------------------------------------------------------------
 // Level popup. Shows over borderless/windowed games; exclusive fullscreen
 // games draw over everything, so there it simply isn't seen.

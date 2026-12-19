@@ -57,6 +57,27 @@ impl Hotkey {
     }
 }
 
+impl Hotkey {
+    /// A key pressed in the hotkey recorder, if it's one the settings file
+    /// can name (so it reads back the same).
+    pub fn from_parts(mods: u32, vk: u32) -> Option<Hotkey> {
+        let h = Hotkey {
+            mods: mods & (MOD_ALT | MOD_CONTROL | MOD_SHIFT | MOD_WIN),
+            vk,
+        };
+        (Hotkey::parse(&h.to_string()).ok() == Some(h)).then_some(h)
+    }
+
+    /// Whether this key can be taken from every app without getting in the
+    /// way of typing. Letters, digits and the like need Ctrl, Alt or Win.
+    pub fn safe_to_take(&self) -> bool {
+        if self.mods & (MOD_CONTROL | MOD_ALT | MOD_WIN) != 0 {
+            return true;
+        }
+        matches!(self.vk, 0x70..=0x87 | 0x13 | 0x91 | 0xAD..=0xB3)
+    }
+}
+
 impl fmt::Display for Hotkey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         for (bit, name) in [
@@ -233,6 +254,28 @@ mod tests {
         assert!(Hotkey::parse("Ctrl+Ctrl+A").is_err());
         assert!(Hotkey::parse("Ctrl+F25").is_err());
         assert!(Hotkey::parse("Ctrl+Banana").is_err());
+    }
+
+    #[test]
+    fn recorder_keys() {
+        assert_eq!(
+            Hotkey::from_parts(MOD_SHIFT, 0x77),
+            Hotkey::parse("Shift+F8").ok()
+        );
+        assert_eq!(Hotkey::from_parts(MOD_CONTROL, 0x07), None, "unnamed key");
+        assert!(Hotkey::parse("F8").unwrap().safe_to_take());
+        assert!(Hotkey::parse("Shift+F8").unwrap().safe_to_take());
+        assert!(Hotkey::parse("Ctrl+M").unwrap().safe_to_take());
+        assert!(
+            !Hotkey::parse("M").unwrap().safe_to_take(),
+            "would stop you typing m"
+        );
+        assert!(
+            !Hotkey::parse("Shift+M").unwrap().safe_to_take(),
+            "would stop you typing M"
+        );
+        assert!(!Hotkey::parse("Space").unwrap().safe_to_take());
+        assert!(Hotkey::parse("VolumeUp").unwrap().safe_to_take());
     }
 
     #[test]

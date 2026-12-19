@@ -4,11 +4,17 @@
 
 use crate::core::config::{Action, Config, Target, DEFAULT_CONFIG};
 use crate::core::devices::{next_in_cycle, pick_device, DeviceInfo};
+use crate::core::edit::{rule_label, Edit, KeyKind};
 use crate::core::hotkey::Hotkey;
 use crate::core::mixer::{step_level, ChannelLevels, Matcher};
+use crate::core::view::{
+    pretty_app, summarize_apps, ChannelView, GroupEditView, GroupSummary, MirrorView, MixerView,
+    Screen, Slot,
+};
 use crate::win::audio::{
     self, foreground_exe, get_level, set_level, set_mute, LiveSession, NameCache, PerAppRouting,
 };
+use crate::win::flyout::{Flyout, Page, UiCmd};
 use crate::win::mirror::{self, Mirror};
 use crate::win::ui::{self, MenuItem, Osd, OsdRow, Tray, WM_TRAY};
 use crate::win::util::{config_path, data_dir, log, pcwstr, wide};
@@ -35,13 +41,14 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, PostQuitMessage,
-    RegisterClassW, RegisterWindowMessageW, SetTimer, TranslateMessage, MSG, SW_SHOWNORMAL,
-    WINDOW_EX_STYLE, WM_DESTROY, WM_HOTKEY, WM_LBUTTONUP, WM_RBUTTONUP, WM_TIMER, WNDCLASSW,
-    WS_OVERLAPPED,
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, KillTimer, PostQuitMessage,
+    RegisterClassW, RegisterWindowMessageW, SetTimer, TranslateMessage, CS_DBLCLKS, MSG,
+    SW_SHOWNORMAL, WINDOW_EX_STYLE, WM_DESTROY, WM_HOTKEY, WM_LBUTTONDBLCLK, WM_RBUTTONUP,
+    WM_TIMER, WNDCLASSW, WS_OVERLAPPED,
 };
 
 const POLL_TIMER: usize = 1;
+const FLYOUT_TIMER: usize = 2;
 const POLL_MS: u32 = 1500;
 
 const CMD_MIRROR: u32 = 1000;
@@ -50,6 +57,12 @@ const CMD_RELOAD: u32 = 1002;
 const CMD_STARTUP: u32 = 1003;
 const CMD_LOG: u32 = 1004;
 const CMD_QUIT: u32 = 1005;
+const CMD_OPEN: u32 = 1006;
+const CMD_APP: u32 = 3000;
+const CMD_APP_OTHER: u32 = 3900;
+const CMD_APP_FOCUSED: u32 = 3901;
+const CMD_APP_SYSTEM: u32 = 3902;
+const CMD_APP_BROWSE: u32 = 3903;
 const CMD_DEVICE: u32 = 2000;
 
 struct App {
@@ -70,6 +83,8 @@ struct App {
     osd: Option<Osd>,
     tip: String,
     taskbar_created: u32,
+    flyout: Option<Flyout>,
+    drag_sessions: Option<(usize, Vec<LiveSession>)>,
 }
 
 thread_local! {
@@ -122,6 +137,7 @@ pub fn run(args: Vec<String>) -> i32 {
     let hwnd = unsafe {
         let class = w!("FaderMain");
         let wc = WNDCLASSW {
+            style: CS_DBLCLKS,
             lpfnWndProc: Some(wndproc),
             hInstance: ui::instance(),
             lpszClassName: class,
@@ -169,6 +185,8 @@ pub fn run(args: Vec<String>) -> i32 {
         tray,
         osd: Osd::new(),
         tip: String::new(),
+        flyout: None,
+        drag_sessions: None,
         taskbar_created: unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
     };
     log(format!(
@@ -188,6 +206,13 @@ pub fn run(args: Vec<String>) -> i32 {
         log(format!("Settings problem: {e}"));
     }
     APP.with(|a| *a.borrow_mut() = Some(app));
+    crate::win::flyout::HANDLER.with(|h| {
+        *h.borrow_mut() = Some(Box::new(|_hwnd, msg, wp, lp| {
+            let mut out = None;
+            with_app(|a| out = a.on_flyout(msg, wp, lp));
+            out
+        }))
+    });
 
     unsafe {
         SetTimer(Some(hwnd), POLL_TIMER, POLL_MS, None);
@@ -200,6 +225,7 @@ pub fn run(args: Vec<String>) -> i32 {
 
     if let Some(mut app) = APP.with(|a| a.borrow_mut().take()) {
         app.unregister_hotkeys();
+        app.flyout = None;
         if let Some(m) = app.mirror.take() {
             m.stop();
         }
@@ -233,10 +259,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             });
             LRESULT(0)
         }
+        WM_TIMER if wp.0 == FLYOUT_TIMER => {
+            with_app(|a| a.flyout_tick());
+            LRESULT(0)
+        }
         WM_TRAY => {
             let event = (lp.0 & 0xFFFF) as u32;
-            if event == WM_RBUTTONUP || event == WM_LBUTTONUP {
+            if event == WM_RBUTTONUP {
                 with_app(|a| a.on_tray_menu());
+            } else if event == WM_LBUTTONDBLCLK {
+                with_app(|a| a.open_flyout());
             }
             LRESULT(0)
         }
@@ -287,7 +319,15 @@ impl App {
                 taken.join(", ")
             );
             log(&msg);
-            self.tray.notify("Some hotkeys didn't register", &msg, true);
+            match self.flyout.as_mut().filter(|f| f.visible()) {
+                Some(f) => {
+                    f.error = Some(format!(
+                        "Another app already uses {}. Pick another key.",
+                        taken.join(", ")
+                    ))
+                }
+                None => self.tray.notify("Some hotkeys didn't register", &msg, true),
+            }
         }
     }
 
@@ -390,6 +430,7 @@ impl App {
         }
         self.osd(rows);
         self.update_tip();
+        self.refresh_flyout();
     }
 
     fn channel_action(
@@ -858,6 +899,7 @@ impl App {
         });
 
         match ui::show_menu(self.hwnd, &items) {
+            CMD_OPEN => self.open_flyout(),
             CMD_MIRROR => {
                 if self.mirror.is_some() {
                     self.stop_mirror();
@@ -877,6 +919,475 @@ impl App {
                 }
             }
             _ => {}
+        }
+    }
+}
+
+impl App {
+    fn open_flyout(&mut self) {
+        if self.flyout.is_none() {
+            self.flyout = Flyout::new();
+            if self.flyout.is_none() {
+                log("Couldn't create the mixer window");
+                return;
+            }
+        }
+        if let Some(f) = &mut self.flyout {
+            f.page = Page::Mixer;
+        }
+        let screen = self.build_screen();
+        if let Some(f) = &mut self.flyout {
+            f.show(screen);
+        }
+        unsafe {
+            SetTimer(Some(self.hwnd), FLYOUT_TIMER, 500, None);
+        }
+    }
+
+    /// Keeps the open window in step with what's playing.
+    fn flyout_tick(&mut self) {
+        let visible = self.flyout.as_ref().is_some_and(|f| f.visible());
+        if !visible {
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), FLYOUT_TIMER);
+            }
+            return;
+        }
+        let busy = self
+            .flyout
+            .as_ref()
+            .is_some_and(|f| f.is_dragging() || f.page != Page::Mixer);
+        if !busy {
+            self.refresh_flyout();
+        }
+    }
+
+    fn refresh_flyout(&mut self) {
+        if !self.flyout.as_ref().is_some_and(|f| f.visible()) {
+            return;
+        }
+        let screen = self.build_screen();
+        if let Some(f) = &mut self.flyout {
+            f.set_screen(screen);
+        }
+    }
+
+    fn key_label(&self, c: usize, kind: KeyKind) -> Option<String> {
+        self.config.key_for(c, kind).map(|h| h.to_string())
+    }
+
+    fn build_screen(&mut self) -> Screen {
+        let (page, drag, editing, recording, error, confirm) = match &self.flyout {
+            Some(f) => (
+                f.page,
+                f.drag,
+                f.editing_name.clone(),
+                f.recording,
+                f.error.clone(),
+                f.confirm_delete,
+            ),
+            None => (Page::Mixer, None, None, None, None, false),
+        };
+        match page {
+            Page::Mixer => {
+                let list = audio::sessions(&self.en, &mut self.names);
+                let focused = foreground_exe(&mut self.names, &list);
+                let m = Matcher::new(&self.config.channels);
+                let mut channels = Vec::new();
+                for (c, ch) in self.config.channels.iter().enumerate() {
+                    let hits: Vec<&LiveSession> = list
+                        .iter()
+                        .filter(|s| m.channel_matches(c, &s.info, focused.as_deref()))
+                        .collect();
+                    let mut names: Vec<String> = Vec::new();
+                    for s in &hits {
+                        let n = if s.info.system {
+                            "Windows sounds".to_string()
+                        } else {
+                            pretty_app(&s.info.exe)
+                        };
+                        if !names.contains(&n) {
+                            names.push(n);
+                        }
+                    }
+                    let focused_rule = ch.apps.contains(&crate::core::config::AppRule::Focused);
+                    let (level, muted) = self
+                        .levels
+                        .get(c)
+                        .filter(|_| !focused_rule)
+                        .or_else(|| hits.first().map(|s| get_level(s)))
+                        .or(ch.volume.map(|v| (v as f32 / 100.0, false)))
+                        .unwrap_or((1.0, false));
+                    let mut detail = summarize_apps(&names);
+                    let keys: Vec<String> = [KeyKind::Quieter, KeyKind::Louder]
+                        .iter()
+                        .filter_map(|k| self.key_label(c, *k))
+                        .collect();
+                    if !keys.is_empty() {
+                        detail = format!("{detail}  ·  {}", keys.join(" "));
+                    }
+                    channels.push(ChannelView {
+                        name: ch.name.clone(),
+                        detail,
+                        level,
+                        muted,
+                    });
+                }
+                let devs = self.devices();
+                let default = audio::default_output_id(&self.en);
+                let output = devs
+                    .iter()
+                    .find(|d| Some(&d.id) == default.as_ref())
+                    .map(|d| short(&d.name))
+                    .unwrap_or_else(|| "No output".into());
+                let device = match &self.mirror {
+                    Some(m) => Some(short(&m.to_name)),
+                    None if !self.config.mirror.to.is_empty() => Some(
+                        pick_device(&devs, &self.config.mirror.to, default.as_deref())
+                            .map(|d| short(&d.name))
+                            .unwrap_or_else(|| self.config.mirror.to.clone()),
+                    ),
+                    None => None,
+                };
+                let mirror = MirrorView {
+                    device,
+                    on: self.mirror.is_some(),
+                    level: self.mirror_level as f32 / 100.0,
+                    muted: self.mirror_muted,
+                };
+                Screen::Mixer(MixerView {
+                    output,
+                    channels,
+                    mirror,
+                })
+            }
+            Page::Groups => Screen::Groups(
+                self.config
+                    .channels
+                    .iter()
+                    .enumerate()
+                    .map(|(c, ch)| GroupSummary {
+                        name: ch.name.clone(),
+                        apps: ch
+                            .apps
+                            .iter()
+                            .map(rule_label)
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                        keys: self
+                            .config
+                            .keys_mentioning(c)
+                            .iter()
+                            .map(|h| h.to_string())
+                            .collect::<Vec<_>>()
+                            .join("  "),
+                    })
+                    .collect(),
+            ),
+            Page::Group(c) => {
+                let Some(ch) = self.config.channels.get(c) else {
+                    if let Some(f) = &mut self.flyout {
+                        f.page = Page::Groups;
+                    }
+                    return self.build_screen();
+                };
+                let start = match drag {
+                    Some((Slot::Start, v)) => Some(v),
+                    _ => ch.volume.map(|v| v as f32 / 100.0),
+                };
+                Screen::Group(GroupEditView {
+                    index: c,
+                    name: editing.clone().unwrap_or_else(|| ch.name.clone()),
+                    editing_name: editing.is_some(),
+                    apps: ch.apps.iter().map(rule_label).collect(),
+                    start,
+                    keys: KeyKind::ALL.map(|k| self.key_label(c, k)),
+                    recording,
+                    error,
+                    confirm_delete: confirm,
+                })
+            }
+        }
+    }
+
+    fn on_flyout(&mut self, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
+        let (res, cmds) = self.flyout.as_mut()?.handle(msg, wp, lp);
+        let mut refresh = false;
+        for cmd in cmds {
+            refresh |= self.run_ui(cmd);
+        }
+        if refresh {
+            self.refresh_flyout();
+        }
+        res
+    }
+
+    /// Does what the window asked. Returns whether the window needs a fresh screen.
+    fn run_ui(&mut self, cmd: UiCmd) -> bool {
+        match cmd {
+            UiCmd::SetLevel(Slot::Channel(c), v) => {
+                if self.drag_sessions.as_ref().map(|(dc, _)| *dc) != Some(c) {
+                    let list = audio::sessions(&self.en, &mut self.names);
+                    let focused = foreground_exe(&mut self.names, &list);
+                    let m = Matcher::new(&self.config.channels);
+                    let hits: Vec<LiveSession> = list
+                        .into_iter()
+                        .filter(|s| m.channel_matches(c, &s.info, focused.as_deref()))
+                        .collect();
+                    self.drag_sessions = Some((c, hits));
+                }
+                let muted = self.levels.get(c).map(|l| l.1).unwrap_or(false);
+                if let Some((_, hits)) = &self.drag_sessions {
+                    for s in hits {
+                        set_level(s, v);
+                    }
+                }
+                if let Some(ch) = self.config.channels.get(c).cloned() {
+                    self.levels.remember(&ch, c, v, muted);
+                }
+                if let Some(f) = &mut self.flyout {
+                    f.patch_level(Slot::Channel(c), v);
+                }
+                false
+            }
+            UiCmd::SetLevel(Slot::Mirror, v) => {
+                self.mirror_level = (v * 100.0).round() as u8;
+                self.apply_mirror_gain();
+                if let Some(f) = &mut self.flyout {
+                    f.patch_level(Slot::Mirror, v);
+                }
+                false
+            }
+            UiCmd::SetLevel(Slot::Start, v) => {
+                if let Some(f) = &mut self.flyout {
+                    f.patch_level(Slot::Start, v);
+                }
+                false
+            }
+            UiCmd::EndDrag(Slot::Start, v) => {
+                if let Some(Page::Group(c)) = self.flyout.as_ref().map(|f| f.page) {
+                    return self.edit(Edit::SetStartLevel(c, Some((v * 100.0).round() as u8)));
+                }
+                true
+            }
+            UiCmd::EndDrag(_, _) => {
+                self.drag_sessions = None;
+                true
+            }
+            UiCmd::ToggleMute(Slot::Channel(c)) | UiCmd::Wheel(Slot::Channel(c), _) => {
+                let action = match cmd {
+                    UiCmd::Wheel(_, true) => Action::Up(Target::Channel(c)),
+                    UiCmd::Wheel(_, false) => Action::Down(Target::Channel(c)),
+                    _ => Action::ToggleMute(Target::Channel(c)),
+                };
+                let list = audio::sessions(&self.en, &mut self.names);
+                let focused = foreground_exe(&mut self.names, &list);
+                self.channel_action(c, action, &list, focused.as_deref());
+                true
+            }
+            UiCmd::ToggleMute(_) | UiCmd::Wheel(_, _) => {
+                let action = match cmd {
+                    UiCmd::Wheel(_, true) => Action::Up(Target::Mirror),
+                    UiCmd::Wheel(_, false) => Action::Down(Target::Mirror),
+                    _ => Action::ToggleMute(Target::Mirror),
+                };
+                self.mirror_level_action(action);
+                true
+            }
+            UiCmd::ToggleMirror => {
+                if self.mirror.is_some() {
+                    self.stop_mirror();
+                } else {
+                    self.start_mirror(true);
+                }
+                self.update_tip();
+                true
+            }
+            UiCmd::OutputMenu => {
+                let devs = self.devices();
+                let default = audio::default_output_id(&self.en);
+                let items: Vec<MenuItem> = devs
+                    .iter()
+                    .enumerate()
+                    .map(|(i, d)| MenuItem::Item {
+                        id: CMD_DEVICE + i as u32,
+                        text: d.name.clone(),
+                        checked: Some(&d.id) == default.as_ref(),
+                        enabled: true,
+                    })
+                    .collect();
+                let owner = self.flyout.as_ref().map(|f| f.hwnd).unwrap_or(self.hwnd);
+                let id = ui::show_menu(owner, &items);
+                if id >= CMD_DEVICE {
+                    if let Some(d) = devs.get((id - CMD_DEVICE) as usize).cloned() {
+                        self.set_output(&d);
+                    }
+                }
+                true
+            }
+            UiCmd::OpenSettings => {
+                open_with("notepad.exe", &self.path.display().to_string());
+                false
+            }
+            UiCmd::AddAppMenu(c) => {
+                if let Some(rule) = self.pick_app(c) {
+                    return self.edit(Edit::AddApp(c, rule));
+                }
+                true
+            }
+            UiCmd::Edit(e) => self.edit(e),
+            UiCmd::Recording(on) => {
+                // While a new key is being pressed, hotkeys mustn't fire.
+                self.unregister_hotkeys();
+                if !on {
+                    self.register_hotkeys();
+                }
+                true
+            }
+            UiCmd::Refresh => true,
+        }
+    }
+
+    /// Applies an edit from the window, saves the settings and puts them to use.
+    fn edit(&mut self, e: Edit) -> bool {
+        let mut next = self.config.clone();
+        let deleting = matches!(e, Edit::Delete(_));
+        let added = matches!(e, Edit::AddGroup);
+        match next.apply(e) {
+            Err(msg) => {
+                if let Some(f) = &mut self.flyout {
+                    f.error = Some(msg);
+                }
+            }
+            Ok(shown) => {
+                // The file must read back the same, or nothing is saved.
+                let text = next.to_toml();
+                match Config::parse(&text) {
+                    Err(err) => {
+                        log(format!("Edit not saved, it wouldn't read back: {err}"));
+                        if let Some(f) = &mut self.flyout {
+                            f.error = Some("That change couldn't be saved.".into());
+                        }
+                    }
+                    Ok(_) => {
+                        let backup = self.path.with_file_name("fader.backup.toml");
+                        if self.path.exists() && !backup.exists() {
+                            let _ = std::fs::copy(&self.path, &backup);
+                        }
+                        if let Err(err) = std::fs::write(&self.path, &text) {
+                            log(format!("Couldn't save settings: {err}"));
+                            if let Some(f) = &mut self.flyout {
+                                f.error = Some(format!("Couldn't save settings: {err}"));
+                            }
+                            return true;
+                        }
+                        self.unregister_hotkeys();
+                        self.config = next;
+                        if deleting {
+                            self.levels.clear();
+                        }
+                        if let Some(f) = &mut self.flyout {
+                            f.error = None;
+                            if added {
+                                if let Some(c) = shown {
+                                    f.page = Page::Group(c);
+                                }
+                            }
+                        }
+                        let recording = self.flyout.as_ref().is_some_and(|f| f.recording.is_some());
+                        if !recording {
+                            self.register_hotkeys();
+                        }
+                        log("Settings saved from the group editor");
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    /// The Add app menu: apps playing now, the catch-alls, or an exe file.
+    fn pick_app(&mut self, c: usize) -> Option<crate::core::config::AppRule> {
+        use crate::core::config::AppRule;
+        let list = audio::sessions(&self.en, &mut self.names);
+        let mut exes: Vec<String> = Vec::new();
+        for s in &list {
+            if !s.info.system
+                && !exes.contains(&s.info.exe)
+                && !self.config.channels[c]
+                    .apps
+                    .contains(&AppRule::Exe(s.info.exe.clone()))
+            {
+                exes.push(s.info.exe.clone());
+            }
+        }
+        let owner_of = |rule: &AppRule| -> Option<String> {
+            self.config
+                .channels
+                .iter()
+                .enumerate()
+                .find(|(i, ch)| *i != c && ch.apps.contains(rule))
+                .map(|(_, ch)| ch.name.clone())
+        };
+        let label = |rule: &AppRule, text: String| match owner_of(rule) {
+            Some(g) => format!("{text}  (moves from {g})"),
+            None => text,
+        };
+        let mut items = vec![MenuItem::Item {
+            id: 0,
+            text: "Playing now".into(),
+            checked: false,
+            enabled: false,
+        }];
+        if exes.is_empty() {
+            items.push(MenuItem::Item {
+                id: 0,
+                text: "Nothing else is playing".into(),
+                checked: false,
+                enabled: false,
+            });
+        }
+        for (i, e) in exes.iter().enumerate() {
+            items.push(MenuItem::Item {
+                id: CMD_APP + i as u32,
+                text: label(&AppRule::Exe(e.clone()), pretty_app(e)),
+                checked: false,
+                enabled: true,
+            });
+        }
+        items.push(MenuItem::Separator);
+        let here = &self.config.channels[c].apps;
+        for (id, rule) in [
+            (CMD_APP_OTHER, AppRule::Other),
+            (CMD_APP_FOCUSED, AppRule::Focused),
+            (CMD_APP_SYSTEM, AppRule::System),
+        ] {
+            items.push(MenuItem::Item {
+                id,
+                text: label(&rule, rule_label(&rule)),
+                checked: here.contains(&rule),
+                enabled: !here.contains(&rule),
+            });
+        }
+        items.push(MenuItem::Separator);
+        items.push(MenuItem::Item {
+            id: CMD_APP_BROWSE,
+            text: "Choose an app…".into(),
+            checked: false,
+            enabled: true,
+        });
+        let owner = self.flyout.as_ref().map(|f| f.hwnd).unwrap_or(self.hwnd);
+        match ui::show_menu(owner, &items) {
+            CMD_APP_OTHER => Some(AppRule::Other),
+            CMD_APP_FOCUSED => Some(AppRule::Focused),
+            CMD_APP_SYSTEM => Some(AppRule::System),
+            CMD_APP_BROWSE => {
+                ui::choose_exe(owner).map(|p| AppRule::Exe(crate::core::mixer::normalize_exe(&p)))
+            }
+            id if (CMD_APP..CMD_APP_OTHER).contains(&id) => exes
+                .get((id - CMD_APP) as usize)
+                .map(|e| AppRule::Exe(e.clone())),
+            _ => None,
         }
     }
 }
