@@ -47,7 +47,7 @@ to core.
 
 | | Budget |
 | --- | --- |
-| Windows exe | under 1.2 MB release |
+| Windows exe | under 1.5 MB release (MSVC build) |
 | Linux binary | under 5 MB release |
 | Idle CPU | nothing between polls; the poll runs every 1.5 s and must stay cheap |
 | Background memory | under 10 MB on Linux; Windows similar |

@@ -71,6 +71,7 @@ jobs:
         shell: pwsh
         run: |
           $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) { choco install nsis --no-progress -y | Out-Null }
           & "${env:ProgramFiles(x86)}\NSIS\makensis.exe" -V2 "-DVERSION=$version" "-DEXE=..\target\release\fader.exe" installer\fader.nsi
           if ($LASTEXITCODE -ne 0) { throw "makensis failed" }
       - name: Package

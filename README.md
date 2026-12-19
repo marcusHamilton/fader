@@ -57,7 +57,7 @@ things, in one small program that sits in your tray and stays out of the way.
 | | |
 | --- | --- |
 | Language | Rust 2021, no async runtime, no GUI framework |
-| Size | ~0.9 MB `.exe`, ~550 KB installer, ~3.5 MB Linux binary |
+| Size | ~1.2 MB `.exe`, ~600 KB installer, ~3.5 MB Linux binary |
 | Memory | ~8 MB in the background on Linux, more only while the window is open |
 | CPU | Idle between hotkeys; a 1.5 s check for newly started apps |
 | Windows audio | WASAPI sessions for per-app levels, loopback capture for dual output, low-latency `IAudioClient3` where the driver allows |
