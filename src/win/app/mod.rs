@@ -3,6 +3,7 @@
 //! thread except the dual-output copy, which has its own.
 
 use crate::core::config::{Action, Target};
+use crate::core::controller::percent;
 use crate::core::devices::{next_in_cycle, pick_device, DeviceInfo};
 use crate::core::edit::{rule_label, Edit};
 use crate::core::hotkey::Hotkey;
@@ -461,62 +462,72 @@ impl App {
         let next = self.updater.poll(self.update_source());
         self.update_next(next);
         let list = audio::sessions(&self.en, &mut self.names);
-        let m = Matcher::new(&self.settings.config.groups);
-        let mut present = HashSet::new();
-        for s in &list {
-            present.insert(s.key.clone());
-            if self.seen.insert(s.key.clone()) {
-                if let Some(c) = m.named_group(&s.info) {
-                    let group = &self.settings.config.groups[c];
-                    if let Some((level, muted)) = self.levels.start_level(group, c) {
-                        s.set_level(level);
-                        s.set_mute(muted);
-                        log(format!(
-                            "{} started; joined {} at {}%{}",
-                            s.info.exe,
-                            group.name,
-                            (level * 100.0).round(),
-                            if muted { " (muted)" } else { "" }
-                        ));
-                    }
-                }
-            }
-        }
-        self.seen.retain(|k| present.contains(k));
-
+        self.set_start_levels(&list);
+        let present: HashSet<&str> = list.iter().map(|s| s.key.as_str()).collect();
+        self.seen.retain(|k| present.contains(k.as_str()));
         // Remember the game while it's in front, for the window and tray.
         self.front_exe(&list);
+        self.check_mirror();
+        self.route_apps(&list);
+    }
 
-        // Dual output copying "the default device" follows it when it changes.
-        let follow = self
+    /// Apps that just started join their group at its current level.
+    fn set_start_levels(&mut self, list: &[LiveSession]) {
+        let matcher = Matcher::new(&self.settings.config.groups);
+        for session in list {
+            if !self.seen.insert(session.key.clone()) {
+                continue;
+            }
+            let Some(g) = matcher.named_group(&session.info) else {
+                continue;
+            };
+            let group = &self.settings.config.groups[g];
+            let Some((level, muted)) = self.levels.start_level(group, g) else {
+                continue;
+            };
+            session.set_level(level);
+            session.set_mute(muted);
+            log(format!(
+                "{} started; joined {} at {}%{}",
+                session.info.exe,
+                group.name,
+                percent(level),
+                if muted { " (muted)" } else { "" }
+            ));
+        }
+    }
+
+    /// Turns dual output off if it can't run, and moves it along when it
+    /// copies "the default device" and that changes.
+    fn check_mirror(&mut self) {
+        let Some(mirror) = &self.mirror else {
+            return;
+        };
+        if mirror.shared.failed() {
+            let why = mirror
+                .shared
+                .status
+                .lock()
+                .map(|s| s.clone())
+                .unwrap_or_default();
+            self.stop_mirror();
+            self.tray.notify("Dual output stopped", &why, true);
+            self.refresh_flyout();
+            return;
+        }
+        let follows_default = self
             .settings
             .config
             .mirror
             .from
             .eq_ignore_ascii_case("default");
-        if let Some(m) = &self.mirror {
-            if m.shared.failed() {
-                let why = m
-                    .shared
-                    .status
-                    .lock()
-                    .map(|s| s.clone())
-                    .unwrap_or_default();
-                self.stop_mirror();
-                self.tray.notify("Dual output stopped", &why, true);
-                self.refresh_flyout();
-            } else if follow {
-                if let Some(d) = audio::default_output_id(&self.en) {
-                    if d != m.from_id {
-                        log("The default output changed; dual output follows it");
-                        self.stop_mirror();
-                        self.start_mirror(false);
-                    }
-                }
-            }
+        let moved = follows_default
+            && audio::default_output_id(&self.en).is_some_and(|d| d != mirror.from_id);
+        if moved {
+            log("The default output changed; dual output follows it");
+            self.stop_mirror();
+            self.start_mirror(false);
         }
-
-        self.route_apps(&list);
     }
 
     fn update_tip(&mut self) {

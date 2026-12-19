@@ -4,6 +4,7 @@
 //! keyboard shortcuts run `fader do "up Everything"` instead.
 
 use crate::core::config::{Action, AppRule, Target};
+use crate::core::controller::percent;
 use crate::core::controller::{Page, Pick, UiCmd};
 use crate::core::devices::{next_in_cycle, pick_device};
 use crate::core::edit::{rule_label, Edit};
@@ -106,55 +107,22 @@ pub fn run(args: Vec<String>) -> i32 {
         return cli(&args);
     }
     let background = args.iter().any(|a| a == "--background");
+    let updated = args.iter().any(|a| a == "--updated");
     let sock = util::socket_path();
-    if args.iter().any(|a| a == "--updated") {
-        // Started by an update: give the old copy a moment to exit.
-        for _ in 0..50 {
-            if ipc::send(&sock, "ping").is_err() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(200));
-        }
+    if updated {
+        wait_for_old_copy(&sock);
     }
-    // Already running: show its window instead of starting again.
     if ipc::send(&sock, "ping").is_ok() {
+        // Already running: show its window instead of starting again.
         if !background {
             let _ = ipc::send(&sock, "open");
         }
         return 0;
     }
-
-    // A missing display library panics inside winit; run without the window then.
-    let event_loop = std::panic::catch_unwind(|| EventLoop::<Msg>::with_user_event().build())
-        .map_err(|_| "a display library is missing (libxkbcommon-x11)".to_string())
-        .and_then(|r| r.map_err(|e| e.to_string()));
-    let (send, headless_rx): (Post, Option<mpsc::Receiver<Msg>>) = match &event_loop {
-        Ok(el) => {
-            let proxy: EventLoopProxy<Msg> = el.create_proxy();
-            (
-                Arc::new(move |m| {
-                    let _ = proxy.send_event(m);
-                }),
-                None,
-            )
-        }
-        Err(e) => {
-            log(format!("No display, so no window: {e}"));
-            let (tx, rx) = mpsc::channel();
-            let tx = std::sync::Mutex::new(tx);
-            (
-                Arc::new(move |m| {
-                    if let Ok(t) = tx.lock() {
-                        let _ = t.send(m);
-                    }
-                }),
-                Some(rx),
-            )
-        }
-    };
-
-    let s = send.clone();
-    if let Err(e) = ipc::serve(&sock, move |r| s(Msg::Request(r))) {
+    let event_loop = window_event_loop();
+    let (send, headless) = message_channel(&event_loop);
+    let serving = send.clone();
+    if let Err(e) = ipc::serve(&sock, move |r| serving(Msg::Request(r))) {
         log(format!(
             "Couldn't open the command socket {}: {e}",
             sock.display()
@@ -163,29 +131,20 @@ pub fn run(args: Vec<String>) -> i32 {
             return 0;
         }
     }
-
     let mut app = App::new(send);
     app.want_window = !background;
-    if args.iter().any(|a| a == "--updated") {
+    if updated {
         notify("Fader updated", &update::version_text());
     }
-    let code = match (event_loop, headless_rx) {
-        (Ok(el), _) => {
-            let r = el.run_app(&mut app);
-            if let Err(e) = r {
+    let code = match (event_loop, headless) {
+        (Ok(event_loop), _) => {
+            if let Err(e) = event_loop.run_app(&mut app) {
                 log(format!("The window loop stopped: {e}"));
             }
             0
         }
-        (Err(_), Some(rx)) => {
-            while !app.quit {
-                let wait = app.next_poll.saturating_duration_since(Instant::now());
-                match rx.recv_timeout(wait) {
-                    Ok(m) => app.on_msg(m, None),
-                    Err(mpsc::RecvTimeoutError::Timeout) => app.poll(),
-                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                }
-            }
+        (Err(_), Some(messages)) => {
+            app.run_headless(&messages);
             0
         }
         (Err(_), None) => 1,
@@ -193,6 +152,65 @@ pub fn run(args: Vec<String>) -> i32 {
     app.shutdown();
     let _ = std::fs::remove_file(&sock);
     code
+}
+
+/// Started by an update: gives the old copy up to 10 s to exit.
+fn wait_for_old_copy(sock: &Path) {
+    for _ in 0..50 {
+        if ipc::send(sock, "ping").is_err() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// The window's event loop, or why there can't be one. A missing display
+/// library panics inside winit; Fader then runs without the window.
+fn window_event_loop() -> Result<EventLoop<Msg>, String> {
+    std::panic::catch_unwind(|| EventLoop::<Msg>::with_user_event().build())
+        .map_err(|_| "a display library is missing (libxkbcommon-x11)".to_string())
+        .and_then(|built| built.map_err(|e| e.to_string()))
+}
+
+/// How the socket and timers reach the app: through the window's event loop,
+/// or without a window through a plain channel the app reads itself.
+fn message_channel(
+    event_loop: &Result<EventLoop<Msg>, String>,
+) -> (Post, Option<mpsc::Receiver<Msg>>) {
+    match event_loop {
+        Ok(event_loop) => {
+            let proxy: EventLoopProxy<Msg> = event_loop.create_proxy();
+            let send: Post = Arc::new(move |m| {
+                let _ = proxy.send_event(m);
+            });
+            (send, None)
+        }
+        Err(e) => {
+            log(format!("No display, so no window: {e}"));
+            let (tx, rx) = mpsc::channel();
+            let tx = std::sync::Mutex::new(tx);
+            let send: Post = Arc::new(move |m| {
+                if let Ok(tx) = tx.lock() {
+                    let _ = tx.send(m);
+                }
+            });
+            (send, Some(rx))
+        }
+    }
+}
+
+impl App {
+    /// Without a window: handles messages and polls until told to quit.
+    fn run_headless(&mut self, messages: &mpsc::Receiver<Msg>) {
+        while !self.quit {
+            let wait = self.next_poll.saturating_duration_since(Instant::now());
+            match messages.recv_timeout(wait) {
+                Ok(m) => self.on_msg(m, None),
+                Err(mpsc::RecvTimeoutError::Timeout) => self.poll(),
+                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+            }
+        }
+    }
 }
 
 impl App {
@@ -263,83 +281,97 @@ impl App {
 
     /// Every 1.5 s: start levels for apps that just began playing, routes,
     /// and keeping the window current.
+    /// Runs every 1.5 s: starting levels for newly opened apps, device
+    /// routes, update checks, and keeping dual output and the window current.
     fn poll(&mut self) {
         self.next_poll = Instant::now() + POLL;
         let next = self.updater.poll(self.update_source());
         self.update_next(next);
         let list = self.streams();
-        let m = Matcher::new(&self.settings.config.groups);
         let present: HashSet<u32> = list.iter().map(|s| s.index).collect();
-        for s in &list {
-            if self.seen.insert(s.index) {
-                if let Some(c) = m.named_group(&s.info) {
-                    let group = &self.settings.config.groups[c];
-                    if let Some((level, muted)) = self.levels.start_level(group, c) {
-                        let _ = pulse::set_stream_level(s.index, level);
-                        let _ = pulse::set_stream_mute(s.index, muted);
-                        log(format!(
-                            "{} started; joined {} at {}%",
-                            s.info.exe,
-                            group.name,
-                            (level * 100.0).round()
-                        ));
-                    }
-                }
-            }
-        }
+        self.set_start_levels(&list);
         self.seen.retain(|i| present.contains(i));
         self.front_exe(&list);
-
-        if !self.settings.config.routes.is_empty() {
-            let sinks = pulse::sinks();
-            let devs = pulse::devices(&sinks);
-            for s in &list {
-                if s.info.system {
-                    continue;
-                }
-                let Some(route) = self
-                    .settings
-                    .config
-                    .routes
-                    .iter()
-                    .find(|r| r.app == s.info.exe)
-                else {
-                    continue;
-                };
-                let Some(dev) = pick_device(&devs, &route.device, None) else {
-                    continue;
-                };
-                if self.routed.get(&s.index) == Some(&dev.id) {
-                    continue;
-                }
-                match pulse::move_stream(s.index, &dev.id) {
-                    Ok(()) => log(format!("{} now plays on {}", s.info.exe, dev.name)),
-                    Err(e) => log(format!("Couldn't send {} to {}: {e}", s.info.exe, dev.name)),
-                }
-                self.routed.insert(s.index, dev.id.clone());
-            }
-        }
+        self.apply_routes(&list);
         self.routed.retain(|i, _| present.contains(i));
-
-        // The combined device goes if one of its outputs is unplugged.
-        if let Some(d) = &self.dual {
-            let sinks = pulse::sinks();
-            if !sinks.iter().any(|s| s.name == d.to.name)
-                || !sinks.iter().any(|s| s.name == d.from.name)
-            {
-                log("An output for dual output went away; turning it off");
-                self.stop_dual();
-                notify("Dual output stopped", "One of its outputs was unplugged.");
-            }
-        }
-
-        let quiet = self
+        self.stop_dual_if_unplugged();
+        let busy = self
             .win
             .as_ref()
             .is_some_and(|w| w.ctl.drag.is_some() || w.ctl.page != Page::Mixer);
-        if !quiet {
+        if !busy {
             self.refresh_window();
         }
+    }
+
+    /// Apps that just started join their group at its current level.
+    fn set_start_levels(&mut self, list: &[Stream]) {
+        let matcher = Matcher::new(&self.settings.config.groups);
+        for stream in list {
+            if !self.seen.insert(stream.index) {
+                continue;
+            }
+            let Some(g) = matcher.named_group(&stream.info) else {
+                continue;
+            };
+            let group = &self.settings.config.groups[g];
+            let Some((level, muted)) = self.levels.start_level(group, g) else {
+                continue;
+            };
+            let _ = pulse::set_stream_level(stream.index, level);
+            let _ = pulse::set_stream_mute(stream.index, muted);
+            log(format!(
+                "{} started; joined {} at {}%",
+                stream.info.exe,
+                group.name,
+                percent(level)
+            ));
+        }
+    }
+
+    /// Sends apps with a [[route]] to their device, once per stream.
+    fn apply_routes(&mut self, list: &[Stream]) {
+        if self.settings.config.routes.is_empty() {
+            return;
+        }
+        let devices = pulse::devices(&pulse::sinks());
+        for stream in list.iter().filter(|s| !s.info.system) {
+            let route = self
+                .settings
+                .config
+                .routes
+                .iter()
+                .find(|r| r.app == stream.info.exe);
+            let Some(device) = route.and_then(|r| pick_device(&devices, &r.device, None)) else {
+                continue;
+            };
+            if self.routed.get(&stream.index) == Some(&device.id) {
+                continue;
+            }
+            match pulse::move_stream(stream.index, &device.id) {
+                Ok(()) => log(format!("{} now plays on {}", stream.info.exe, device.name)),
+                Err(e) => log(format!(
+                    "Couldn't send {} to {}: {e}",
+                    stream.info.exe, device.name
+                )),
+            }
+            self.routed.insert(stream.index, device.id.clone());
+        }
+    }
+
+    /// The combined device goes if one of its outputs is unplugged.
+    fn stop_dual_if_unplugged(&mut self) {
+        let Some(dual) = &self.dual else {
+            return;
+        };
+        let sinks = pulse::sinks();
+        let plugged = |name: &str| sinks.iter().any(|s| s.name == name);
+        if plugged(&dual.to.name) && plugged(&dual.from.name) {
+            return;
+        }
+        log("An output for dual output went away; turning it off");
+        self.stop_dual();
+        notify("Dual output stopped", "One of its outputs was unplugged.");
     }
 
     fn on_msg(&mut self, m: Msg, el: Option<&ActiveEventLoop>) {
