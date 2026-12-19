@@ -341,7 +341,7 @@ impl App {
             log(&msg);
             match self.flyout.as_mut().filter(|f| f.visible()) {
                 Some(f) => {
-                    f.error = Some(format!(
+                    f.ctl.error = Some(format!(
                         "Another app already uses {}. Pick another key.",
                         taken.join(", ")
                     ))
@@ -1074,7 +1074,7 @@ impl App {
             }
         }
         if let Some(f) = &mut self.flyout {
-            f.page = Page::Mixer;
+            f.ctl.page = Page::Mixer;
         }
         self.settings_notice = None;
         let screen = self.build_screen();
@@ -1098,7 +1098,7 @@ impl App {
         let busy = self
             .flyout
             .as_ref()
-            .is_some_and(|f| f.is_dragging() || f.page != Page::Mixer);
+            .is_some_and(|f| f.is_dragging() || f.ctl.page != Page::Mixer);
         if !busy {
             self.refresh_flyout();
         }
@@ -1121,12 +1121,12 @@ impl App {
     fn build_screen(&mut self) -> Screen {
         let (page, drag, editing, recording, error, confirm) = match &self.flyout {
             Some(f) => (
-                f.page,
-                f.drag,
-                f.editing_name.clone(),
-                f.recording,
-                f.error.clone(),
-                f.confirm_delete,
+                f.ctl.page,
+                f.ctl.drag,
+                f.ctl.editing_name.clone(),
+                f.ctl.recording,
+                f.ctl.error.clone(),
+                f.ctl.confirm_delete,
             ),
             None => (Page::Mixer, None, None, None, None, false),
         };
@@ -1235,7 +1235,7 @@ impl App {
             Page::Group(c) => {
                 let Some(ch) = self.config.channels.get(c) else {
                     if let Some(f) = &mut self.flyout {
-                        f.page = Page::Groups;
+                        f.ctl.page = Page::Groups;
                     }
                     return self.build_screen();
                 };
@@ -1313,7 +1313,7 @@ impl App {
                 false
             }
             UiCmd::EndDrag(Slot::Start, v) => {
-                if let Some(Page::Group(c)) = self.flyout.as_ref().map(|f| f.page) {
+                if let Some(Page::Group(c)) = self.flyout.as_ref().map(|f| f.ctl.page) {
                     return self.edit(Edit::SetStartLevel(c, Some((v * 100.0).round() as u8)));
                 }
                 true
@@ -1440,7 +1440,7 @@ impl App {
         match next.apply(e) {
             Err(msg) => {
                 if let Some(f) = &mut self.flyout {
-                    f.error = Some(msg);
+                    f.ctl.error = Some(msg);
                 }
             }
             Ok(shown) => {
@@ -1450,7 +1450,7 @@ impl App {
                     Err(err) => {
                         log(format!("Edit not saved, it wouldn't read back: {err}"));
                         if let Some(f) = &mut self.flyout {
-                            f.error = Some("That change couldn't be saved.".into());
+                            f.ctl.error = Some("That change couldn't be saved.".into());
                         }
                     }
                     Ok(_) => {
@@ -1464,7 +1464,7 @@ impl App {
                         };
                         if let Some(p) = problem {
                             if let Some(f) = &mut self.flyout {
-                                f.error = Some(p.to_string());
+                                f.ctl.error = Some(p.to_string());
                             } else {
                                 self.tray.notify("Settings not saved", p, true);
                             }
@@ -1480,7 +1480,7 @@ impl App {
                         if let Err(err) = std::fs::write(&self.path, &text) {
                             log(format!("Couldn't save settings: {err}"));
                             if let Some(f) = &mut self.flyout {
-                                f.error = Some(format!("Couldn't save settings: {err}"));
+                                f.ctl.error = Some(format!("Couldn't save settings: {err}"));
                             }
                             return true;
                         }
@@ -1491,14 +1491,17 @@ impl App {
                             self.levels.clear();
                         }
                         if let Some(f) = &mut self.flyout {
-                            f.error = notice.clone();
+                            f.ctl.error = notice.clone();
                             if added {
                                 if let Some(c) = shown {
-                                    f.page = Page::Group(c);
+                                    f.ctl.page = Page::Group(c);
                                 }
                             }
                         }
-                        let recording = self.flyout.as_ref().is_some_and(|f| f.recording.is_some());
+                        let recording = self
+                            .flyout
+                            .as_ref()
+                            .is_some_and(|f| f.ctl.recording.is_some());
                         if !recording {
                             self.register_hotkeys();
                         }

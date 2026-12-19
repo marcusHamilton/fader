@@ -1,0 +1,633 @@
+//! What clicks, drags, the wheel and keys do in the window, without any
+//! platform code. Windows and Linux both feed events in here and carry out
+//! the commands that come back, so the window behaves the same everywhere
+//! and the behaviour is tested once.
+
+use crate::core::edit::{Edit, KeyKind};
+use crate::core::hotkey::Hotkey;
+use crate::core::view::{self, Hit, Interaction, Layout, Measure, Screen, Slot, Theme};
+
+/// What the window asks the app to do. The app does it, then gives the
+/// window a fresh screen to show.
+#[derive(Debug, Clone, PartialEq)]
+pub enum UiCmd {
+    SetLevel(Slot, f32),
+    EndDrag(Slot, f32),
+    ToggleMute(Slot),
+    Wheel(Slot, bool),
+    ToggleMirror,
+    OutputMenu,
+    OpenSettings,
+    Export,
+    Import,
+    AddAppMenu(usize),
+    Edit(Edit),
+    /// Hotkeys must be off while a new key is being recorded.
+    Recording(bool),
+    /// The page or something on it changed; rebuild the screen.
+    Refresh,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Page {
+    Mixer,
+    Groups,
+    Group(usize),
+    Settings,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cursor {
+    Arrow,
+    Hand,
+    Text,
+}
+
+/// The result of one event.
+#[derive(Debug, Default, PartialEq)]
+pub struct Out {
+    pub cmds: Vec<UiCmd>,
+    /// The window needs repainting.
+    pub redraw: bool,
+    /// Start (true) or stop (false) capturing the mouse, for slider drags.
+    pub capture: Option<bool>,
+    /// The window should close (hide).
+    pub close: bool,
+    /// The event was used (keys only); otherwise let the system have it.
+    pub handled: bool,
+}
+
+pub const VK_BACK: u32 = 0x08;
+pub const VK_RETURN: u32 = 0x0D;
+pub const VK_ESCAPE: u32 = 0x1B;
+pub const VK_DELETE: u32 = 0x2E;
+
+fn is_modifier(vk: u32) -> bool {
+    matches!(vk, 0x10 | 0x11 | 0x12 | 0x5B | 0x5C | 0xA0..=0xA5)
+}
+
+pub struct Controller {
+    pub page: Page,
+    pub ui: Interaction,
+    pub screen: Option<Screen>,
+    pub layout: Option<Layout>,
+    pub theme: Theme,
+    /// The slider being dragged and its value, shown before the app confirms it.
+    pub drag: Option<(Slot, f32)>,
+    pub editing_name: Option<String>,
+    pub recording: Option<KeyKind>,
+    pub error: Option<String>,
+    pub confirm_delete: bool,
+    /// Mouse wheel movement not yet turned into a step.
+    wheel: i32,
+}
+
+impl Controller {
+    pub fn new(theme: Theme) -> Controller {
+        Controller {
+            page: Page::Mixer,
+            ui: Interaction::default(),
+            screen: None,
+            layout: None,
+            theme,
+            drag: None,
+            editing_name: None,
+            recording: None,
+            error: None,
+            confirm_delete: false,
+            wheel: 0,
+        }
+    }
+
+    pub fn relayout(&mut self, m: &dyn Measure) {
+        if let Some(s) = &self.screen {
+            self.layout = Some(view::layout(s, &self.theme, &self.ui, m));
+        }
+    }
+
+    pub fn set_screen(&mut self, screen: Screen, m: &dyn Measure) {
+        self.screen = Some(screen);
+        self.relayout(m);
+    }
+
+    /// Size of the window content in DIPs.
+    pub fn size(&self) -> Option<(f32, f32)> {
+        self.layout.as_ref().map(|l| (l.width, l.height))
+    }
+
+    /// Moves one slider without rebuilding the whole screen, for smooth dragging.
+    pub fn patch_level(&mut self, slot: Slot, v: f32, m: &dyn Measure) {
+        match (&mut self.screen, slot) {
+            (Some(Screen::Mixer(mx)), Slot::Channel(c)) => {
+                if let Some(ch) = mx.channels.get_mut(c) {
+                    ch.level = v;
+                }
+            }
+            (Some(Screen::Mixer(mx)), Slot::Mirror) => mx.mirror.level = v,
+            (Some(Screen::Group(g)), Slot::Start) => g.start = Some(v),
+            _ => return,
+        }
+        self.relayout(m);
+    }
+
+    pub fn hit(&self, x: f32, y: f32) -> Option<Hit> {
+        self.layout.as_ref().and_then(|l| l.hit(x, y))
+    }
+
+    pub fn cursor(&self) -> Cursor {
+        match self.ui.hover {
+            Some(Hit::NameField) => Cursor::Text,
+            Some(Hit::Card(_)) | None => Cursor::Arrow,
+            Some(_) => Cursor::Hand,
+        }
+    }
+
+    fn set_hover(&mut self, h: Option<Hit>, m: &dyn Measure, out: &mut Out) {
+        if self.ui.hover != h {
+            self.ui.hover = h;
+            self.relayout(m);
+            out.redraw = true;
+        }
+    }
+
+    fn finish_editing(&mut self, cmds: &mut Vec<UiCmd>) {
+        if let (Some(name), Page::Group(c)) = (self.editing_name.take(), self.page) {
+            cmds.push(UiCmd::Edit(Edit::Rename(c, name)));
+        }
+    }
+
+    fn go(&mut self, page: Page, cmds: &mut Vec<UiCmd>) {
+        self.finish_editing(cmds);
+        if self.recording.take().is_some() {
+            cmds.push(UiCmd::Recording(false));
+        }
+        self.page = page;
+        self.confirm_delete = false;
+        self.error = None;
+        self.ui = Interaction::default();
+        cmds.push(UiCmd::Refresh);
+    }
+
+    /// The window is closing (clicked away or Esc on the mixer). Finishes
+    /// anything half done and goes back to the mixer for next time.
+    pub fn close(&mut self) -> Vec<UiCmd> {
+        let mut cmds = Vec::new();
+        self.finish_editing(&mut cmds);
+        if self.recording.take().is_some() {
+            cmds.push(UiCmd::Recording(false));
+        }
+        if let Some((slot, v)) = self.drag.take() {
+            cmds.push(UiCmd::EndDrag(slot, v));
+        }
+        self.ui = Interaction::default();
+        self.confirm_delete = false;
+        self.error = None;
+        self.page = Page::Mixer;
+        cmds
+    }
+
+    pub fn mouse_move(&mut self, x: f32, y: f32, m: &dyn Measure) -> Out {
+        let mut out = Out::default();
+        if let Some((slot, _)) = self.drag {
+            if let Some(v) = self.layout.as_ref().and_then(|l| l.slider_value(slot, x)) {
+                self.drag = Some((slot, v));
+                out.cmds.push(UiCmd::SetLevel(slot, v));
+            }
+        } else {
+            let h = self.hit(x, y);
+            self.set_hover(h, m, &mut out);
+        }
+        out
+    }
+
+    pub fn mouse_leave(&mut self, m: &dyn Measure) -> Out {
+        let mut out = Out::default();
+        if self.drag.is_none() {
+            self.set_hover(None, m, &mut out);
+        }
+        out
+    }
+
+    pub fn mouse_down(&mut self, x: f32, y: f32) -> Out {
+        let mut out = Out::default();
+        let cmds = &mut out.cmds;
+        let hit = self.hit(x, y);
+        if hit != Some(Hit::NameField) {
+            self.finish_editing(cmds);
+        }
+        if hit != Some(Hit::DeleteGroup) {
+            self.confirm_delete = false;
+        }
+        if !matches!(hit, Some(Hit::KeyChip(_))) && self.recording.take().is_some() {
+            cmds.push(UiCmd::Recording(false));
+        }
+        match hit {
+            Some(Hit::Slider(slot)) => {
+                if let Some(v) = self.layout.as_ref().and_then(|l| l.slider_value(slot, x)) {
+                    self.drag = Some((slot, v));
+                    self.ui.dragging = Some(slot);
+                    out.capture = Some(true);
+                    cmds.push(UiCmd::SetLevel(slot, v));
+                }
+            }
+            Some(Hit::Mute(slot)) => cmds.push(UiCmd::ToggleMute(slot)),
+            Some(Hit::MirrorSwitch) => cmds.push(UiCmd::ToggleMirror),
+            Some(Hit::Output) => cmds.push(UiCmd::OutputMenu),
+            Some(Hit::Settings) => self.go(Page::Settings, cmds),
+            Some(Hit::OpenFile) => cmds.push(UiCmd::OpenSettings),
+            Some(Hit::Export) => cmds.push(UiCmd::Export),
+            Some(Hit::Import) => cmds.push(UiCmd::Import),
+            Some(Hit::StartupSwitch) => {
+                if let Some(Screen::Settings(v)) = &self.screen {
+                    cmds.push(UiCmd::Edit(Edit::SetStartWithWindows(
+                        !v.start_with_windows,
+                    )));
+                }
+            }
+            Some(Hit::PopupSwitch) => {
+                if let Some(Screen::Settings(v)) = &self.screen {
+                    cmds.push(UiCmd::Edit(Edit::SetPopup(!v.popup)));
+                }
+            }
+            Some(Hit::EditGroups) => self.go(Page::Groups, cmds),
+            Some(Hit::Back) => {
+                let to = if matches!(self.page, Page::Group(_)) {
+                    Page::Groups
+                } else {
+                    Page::Mixer
+                };
+                self.go(to, cmds);
+            }
+            Some(Hit::AddGroup) => cmds.push(UiCmd::Edit(Edit::AddGroup)),
+            Some(Hit::OpenGroup(i)) => self.go(Page::Group(i), cmds),
+            Some(Hit::NameField) => {
+                if self.editing_name.is_none() {
+                    if let Some(Screen::Group(g)) = &self.screen {
+                        self.editing_name = Some(g.name.clone());
+                    }
+                }
+                cmds.push(UiCmd::Refresh);
+            }
+            Some(Hit::RemoveApp(j)) => {
+                if let Page::Group(c) = self.page {
+                    cmds.push(UiCmd::Edit(Edit::RemoveApp(c, j)));
+                }
+            }
+            Some(Hit::AddApp) => {
+                if let Page::Group(c) = self.page {
+                    cmds.push(UiCmd::AddAppMenu(c));
+                }
+            }
+            Some(Hit::StartSwitch) => {
+                if let (Page::Group(c), Some(Screen::Group(g))) = (self.page, &self.screen) {
+                    let v = if g.start.is_some() { None } else { Some(50) };
+                    cmds.push(UiCmd::Edit(Edit::SetStartLevel(c, v)));
+                }
+            }
+            Some(Hit::KeyChip(k)) => {
+                if self.recording == Some(k) {
+                    self.recording = None;
+                    cmds.push(UiCmd::Recording(false));
+                } else {
+                    if self.recording.is_none() {
+                        cmds.push(UiCmd::Recording(true));
+                    }
+                    self.recording = Some(k);
+                    self.error = None;
+                }
+                cmds.push(UiCmd::Refresh);
+            }
+            Some(Hit::DeleteGroup) => {
+                if self.confirm_delete {
+                    if let Page::Group(c) = self.page {
+                        cmds.push(UiCmd::Edit(Edit::Delete(c)));
+                        self.go(Page::Groups, cmds);
+                    }
+                } else {
+                    self.confirm_delete = true;
+                    cmds.push(UiCmd::Refresh);
+                }
+            }
+            Some(Hit::Card(_)) | None => cmds.push(UiCmd::Refresh),
+        }
+        out
+    }
+
+    pub fn mouse_up(&mut self) -> Out {
+        let mut out = Out::default();
+        if let Some((slot, v)) = self.drag.take() {
+            self.ui.dragging = None;
+            out.capture = Some(false);
+            out.cmds.push(UiCmd::EndDrag(slot, v));
+        }
+        out
+    }
+
+    /// `delta` in Windows units: 120 per wheel notch. Touchpads send many
+    /// small deltas, so this steps once per full notch.
+    pub fn wheel(&mut self, x: f32, y: f32, delta: i32) -> Out {
+        let mut out = Out::default();
+        self.wheel += delta;
+        while self.wheel.abs() >= 120 {
+            let up = self.wheel > 0;
+            self.wheel -= if up { 120 } else { -120 };
+            if let Some(Hit::Card(s) | Hit::Slider(s) | Hit::Mute(s)) = self.hit(x, y) {
+                if s != Slot::Start {
+                    out.cmds.push(UiCmd::Wheel(s, up));
+                }
+            }
+        }
+        out
+    }
+
+    /// A key press. `vk` uses Windows virtual-key codes on every platform.
+    pub fn key(&mut self, vk: u32, mods: u32) -> Out {
+        let mut out = Out {
+            handled: true,
+            ..Default::default()
+        };
+        let cmds = &mut out.cmds;
+        if let Some(kind) = self.recording {
+            if vk == VK_ESCAPE {
+                self.recording = None;
+                cmds.push(UiCmd::Recording(false));
+                cmds.push(UiCmd::Refresh);
+            } else if vk == VK_BACK || vk == VK_DELETE {
+                self.recording = None;
+                cmds.push(UiCmd::Recording(false));
+                if let Page::Group(c) = self.page {
+                    cmds.push(UiCmd::Edit(Edit::SetKey(c, kind, None)));
+                }
+            } else if !is_modifier(vk) {
+                match Hotkey::from_parts(mods, vk) {
+                    Some(h) if h.safe_to_take() => {
+                        self.recording = None;
+                        cmds.push(UiCmd::Recording(false));
+                        if let Page::Group(c) = self.page {
+                            cmds.push(UiCmd::Edit(Edit::SetKey(c, kind, Some(h))));
+                        }
+                    }
+                    Some(h) => {
+                        self.error = Some(format!(
+                            "{h} alone would stop you typing it. Add Ctrl or Alt, or use an F key."
+                        ));
+                        cmds.push(UiCmd::Refresh);
+                    }
+                    None => {
+                        self.error =
+                            Some("That key can't be used as a hotkey. Try another.".into());
+                        cmds.push(UiCmd::Refresh);
+                    }
+                }
+            }
+        } else if self.editing_name.is_some() {
+            if vk == VK_RETURN {
+                self.finish_editing(cmds);
+                cmds.push(UiCmd::Refresh);
+            } else if vk == VK_ESCAPE {
+                self.editing_name = None;
+                self.error = None;
+                cmds.push(UiCmd::Refresh);
+            } else if vk == VK_BACK {
+                if let Some(n) = &mut self.editing_name {
+                    n.pop();
+                }
+                cmds.push(UiCmd::Refresh);
+            }
+        } else if vk == VK_ESCAPE {
+            match self.page {
+                Page::Mixer => out.close = true,
+                Page::Groups | Page::Settings => self.go(Page::Mixer, cmds),
+                Page::Group(_) => self.go(Page::Groups, cmds),
+            }
+        } else {
+            out.handled = false;
+        }
+        out
+    }
+
+    /// Typed text, for the group name.
+    pub fn char(&mut self, c: char) -> Out {
+        let mut out = Out::default();
+        if let Some(n) = &mut self.editing_name {
+            out.handled = true;
+            if !c.is_control() && n.chars().count() < 32 && c != ';' {
+                n.push(c);
+                out.cmds.push(UiCmd::Refresh);
+            }
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::view::*;
+
+    fn group_screen() -> Screen {
+        Screen::Group(GroupEditView {
+            index: 1,
+            name: "Discord".into(),
+            editing_name: false,
+            apps: vec!["Discord".into()],
+            start: None,
+            keys: [None, None, None],
+            recording: None,
+            error: None,
+            confirm_delete: false,
+        })
+    }
+
+    fn mixer_screen() -> Screen {
+        Screen::Mixer(MixerView {
+            output: "Headphones".into(),
+            channels: vec![ChannelView {
+                name: "Everything".into(),
+                detail: String::new(),
+                level: 0.5,
+                muted: false,
+            }],
+            mirror: MirrorView {
+                device: Some("Speakers".into()),
+                on: false,
+                level: 1.0,
+                muted: false,
+            },
+        })
+    }
+
+    fn center_of(c: &Controller, h: Hit) -> (f32, f32) {
+        let l = c.layout.as_ref().unwrap();
+        for yi in 0..(l.height as i32) {
+            for xi in 0..(l.width as i32) {
+                if l.hit(xi as f32 + 0.5, yi as f32 + 0.5) == Some(h) {
+                    return (xi as f32 + 2.5, yi as f32 + 2.5);
+                }
+            }
+        }
+        panic!("{h:?} not on screen");
+    }
+
+    fn ctl(screen: Screen, page: Page) -> Controller {
+        let mut c = Controller::new(Theme::DARK);
+        c.page = page;
+        c.set_screen(screen, &Approx);
+        c
+    }
+
+    #[test]
+    fn records_a_hotkey() {
+        let mut c = ctl(group_screen(), Page::Group(1));
+        let (x, y) = center_of(&c, Hit::KeyChip(KeyKind::Louder));
+        let out = c.mouse_down(x, y);
+        assert_eq!(out.cmds, vec![UiCmd::Recording(true), UiCmd::Refresh]);
+        // Holding Ctrl alone does nothing yet.
+        assert!(c
+            .key(0x11, crate::core::hotkey::MOD_CONTROL)
+            .cmds
+            .is_empty());
+        // A bare letter is refused with a reason.
+        let out = c.key(b'M' as u32, 0);
+        assert!(c.error.as_deref().unwrap().contains("typing"), "{out:?}");
+        assert!(c.recording.is_some());
+        let out = c.key(0x78, 0); // F9
+        assert_eq!(
+            out.cmds,
+            vec![
+                UiCmd::Recording(false),
+                UiCmd::Edit(Edit::SetKey(1, KeyKind::Louder, Hotkey::parse("F9").ok()))
+            ]
+        );
+        assert!(c.recording.is_none());
+    }
+
+    #[test]
+    fn backspace_clears_and_escape_cancels_a_key() {
+        let mut c = ctl(group_screen(), Page::Group(1));
+        let (x, y) = center_of(&c, Hit::KeyChip(KeyKind::Mute));
+        c.mouse_down(x, y);
+        assert_eq!(
+            c.key(VK_BACK, 0).cmds,
+            vec![
+                UiCmd::Recording(false),
+                UiCmd::Edit(Edit::SetKey(1, KeyKind::Mute, None))
+            ]
+        );
+        c.mouse_down(x, y);
+        assert_eq!(
+            c.key(VK_ESCAPE, 0).cmds,
+            vec![UiCmd::Recording(false), UiCmd::Refresh]
+        );
+    }
+
+    #[test]
+    fn renames_by_typing() {
+        let mut c = ctl(group_screen(), Page::Group(1));
+        let (x, y) = center_of(&c, Hit::NameField);
+        c.mouse_down(x, y);
+        assert_eq!(c.editing_name.as_deref(), Some("Discord"));
+        for _ in 0..7 {
+            c.key(VK_BACK, 0);
+        }
+        for ch in "Voice;🎧".chars() {
+            c.char(ch);
+        }
+        assert_eq!(c.editing_name.as_deref(), Some("Voice🎧"), "; is left out");
+        let out = c.key(VK_RETURN, 0);
+        assert_eq!(out.cmds[0], UiCmd::Edit(Edit::Rename(1, "Voice🎧".into())));
+    }
+
+    #[test]
+    fn clicking_away_saves_the_name() {
+        let mut c = ctl(group_screen(), Page::Group(1));
+        let (x, y) = center_of(&c, Hit::NameField);
+        c.mouse_down(x, y);
+        c.char('!');
+        let out = c.mouse_down(1.0, 1.0);
+        assert!(out
+            .cmds
+            .contains(&UiCmd::Edit(Edit::Rename(1, "Discord!".into()))));
+    }
+
+    #[test]
+    fn delete_needs_two_clicks() {
+        let mut c = ctl(group_screen(), Page::Group(1));
+        let (x, y) = center_of(&c, Hit::DeleteGroup);
+        assert_eq!(c.mouse_down(x, y).cmds, vec![UiCmd::Refresh]);
+        assert!(c.confirm_delete);
+        // The screen redraws with the confirm button; it's still under the pointer.
+        if let Some(Screen::Group(g)) = &mut c.screen {
+            g.confirm_delete = true;
+        }
+        c.relayout(&Approx);
+        let (x, y) = center_of(&c, Hit::DeleteGroup);
+        let out = c.mouse_down(x, y);
+        assert_eq!(out.cmds[0], UiCmd::Edit(Edit::Delete(1)));
+        assert_eq!(c.page, Page::Groups);
+    }
+
+    #[test]
+    fn slider_drag() {
+        let mut c = ctl(mixer_screen(), Page::Mixer);
+        let t = c.layout.as_ref().unwrap().track(Slot::Channel(0)).unwrap();
+        let out = c.mouse_down(t.x + t.w * 0.25, t.center_y());
+        assert_eq!(out.capture, Some(true));
+        assert!(
+            matches!(out.cmds[0], UiCmd::SetLevel(Slot::Channel(0), v) if (v - 0.25).abs() < 0.01)
+        );
+        let out = c.mouse_move(t.x + t.w * 2.0, t.center_y() + 80.0, &Approx);
+        assert_eq!(
+            out.cmds,
+            vec![UiCmd::SetLevel(Slot::Channel(0), 1.0)],
+            "dragging past the end and off the track still works"
+        );
+        let out = c.mouse_up();
+        assert_eq!(out.capture, Some(false));
+        assert_eq!(out.cmds, vec![UiCmd::EndDrag(Slot::Channel(0), 1.0)]);
+    }
+
+    #[test]
+    fn wheel_steps_per_notch() {
+        let mut c = ctl(mixer_screen(), Page::Mixer);
+        let t = c.layout.as_ref().unwrap().track(Slot::Channel(0)).unwrap();
+        let (x, y) = (t.x + 10.0, t.center_y());
+        let mut steps = 0;
+        for _ in 0..12 {
+            steps += c.wheel(x, y, 30).cmds.len();
+        }
+        assert_eq!(steps, 3, "360 units of touchpad scroll = 3 notches");
+        assert_eq!(
+            c.wheel(x, y, -120).cmds,
+            vec![UiCmd::Wheel(Slot::Channel(0), false)]
+        );
+    }
+
+    #[test]
+    fn escape_walks_back_then_closes() {
+        let mut c = ctl(group_screen(), Page::Group(1));
+        c.key(VK_ESCAPE, 0);
+        assert_eq!(c.page, Page::Groups);
+        c.key(VK_ESCAPE, 0);
+        assert_eq!(c.page, Page::Mixer);
+        assert!(c.key(VK_ESCAPE, 0).close);
+        assert!(!c.key(b'A' as u32, 0).handled);
+    }
+
+    #[test]
+    fn hover_and_cursor() {
+        let mut c = ctl(group_screen(), Page::Group(1));
+        let (x, y) = center_of(&c, Hit::NameField);
+        assert!(c.mouse_move(x, y, &Approx).redraw);
+        assert_eq!(c.cursor(), Cursor::Text);
+        assert!(
+            !c.mouse_move(x, y, &Approx).redraw,
+            "no repaint when nothing changed"
+        );
+        let (x, y) = center_of(&c, Hit::Back);
+        c.mouse_move(x, y, &Approx);
+        assert_eq!(c.cursor(), Cursor::Hand);
+        assert!(c.mouse_leave(&Approx).redraw);
+        assert_eq!(c.cursor(), Cursor::Arrow);
+    }
+}
