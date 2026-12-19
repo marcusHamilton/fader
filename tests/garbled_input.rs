@@ -3,6 +3,9 @@
 //! error, never a crash. These tests throw thousands of broken inputs at
 //! them, from a fixed seed so a failure always repeats.
 
+// Test code: a failed expect is a failed test, which is what it should be.
+#![allow(clippy::expect_used, clippy::unwrap_used)]
+
 use fader::core::config::{parse_actions, Config, DEFAULT_CONFIG};
 use fader::core::hotkey::Hotkey;
 use fader::core::update::Manifest;

@@ -1,6 +1,9 @@
 //! The fader binary's command line, run for real against a private,
 //! throwaway settings folder.
 
+// Test code: a failed expect is a failed test, which is what it should be.
+#![allow(clippy::expect_used, clippy::unwrap_used)]
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
