@@ -59,76 +59,59 @@ impl App {
         else {
             return;
         };
+        // What's playing is read once per key press, and only if needed.
+        let mut playing: Option<(Vec<LiveSession>, Option<String>)> = None;
         let mut rows = Vec::new();
-        let mut sessions: Option<(Vec<LiveSession>, Option<String>)> = None;
-        for action in &binding.actions {
-            match *action {
-                Action::Up(Target::Group(c))
-                | Action::Down(Target::Group(c))
-                | Action::ToggleMute(Target::Group(c))
-                | Action::Set(Target::Group(c), _) => {
-                    // Read what's playing once per key press.
-                    let (list, focused) = sessions.get_or_insert_with(|| {
+        for &action in &binding.actions {
+            if action == Action::Reload {
+                self.reload();
+                return;
+            }
+            let row = match action.target() {
+                Some(Target::Group(g)) => {
+                    let (list, focused) = playing.get_or_insert_with(|| {
                         let list = audio::sessions(&self.en, &mut self.names);
                         let focused = self.front_exe(&list);
                         (list, focused)
                     });
-                    rows.push(self.group_action(c, *action, list, focused.as_deref()));
+                    Some(self.group_action(g, action, list, focused.as_deref()))
                 }
-                Action::Up(Target::Master)
-                | Action::Down(Target::Master)
-                | Action::Set(Target::Master, _)
-                | Action::ToggleMute(Target::Master) => {
-                    rows.push(self.master_action(*action));
-                }
-                Action::Up(Target::Mirror)
-                | Action::Down(Target::Mirror)
-                | Action::Set(Target::Mirror, _)
-                | Action::ToggleMute(Target::Mirror) => {
-                    rows.push(self.mirror_level_action(*action));
-                }
-                Action::ToggleMirror => {
-                    if self.mirror.is_some() {
-                        self.stop_mirror();
-                        rows.push(OsdRow {
-                            label: "Dual output".into(),
-                            value: "Off".into(),
-                            level: None,
-                            muted: true,
-                        });
-                    } else if self.start_mirror(true) {
-                        let to = self
-                            .mirror
-                            .as_ref()
-                            .map(|m| m.to_name.clone())
-                            .unwrap_or_default();
-                        rows.push(OsdRow {
-                            label: "Dual output".into(),
-                            value: format!("On: {}", short(&to)),
-                            level: None,
-                            muted: false,
-                        });
-                    }
-                }
-                Action::NextOutput => {
-                    if let Some(name) = self.next_output() {
-                        rows.push(OsdRow {
-                            label: "Output".into(),
-                            value: short(&name),
-                            level: None,
-                            muted: false,
-                        });
-                    }
-                }
-                Action::Reload => {
-                    self.reload();
-                    return;
-                }
-            }
+                Some(Target::Master) => Some(self.master_action(action)),
+                Some(Target::Mirror) => Some(self.mirror_level_action(action)),
+                None => self.switch_action(action),
+            };
+            rows.extend(row);
         }
         self.osd(rows);
         self.update_tip();
         self.refresh_flyout();
+    }
+
+    /// Dual output on or off, or the next output device. Returns what the
+    /// popup shows.
+    fn switch_action(&mut self, action: Action) -> Option<OsdRow> {
+        match action {
+            Action::ToggleMirror if self.mirror.is_some() => {
+                self.stop_mirror();
+                Some(OsdRow::message("Dual output", "Off", true))
+            }
+            Action::ToggleMirror => {
+                if !self.start_mirror(true) {
+                    return None;
+                }
+                let to = self
+                    .mirror
+                    .as_ref()
+                    .map(|m| short(&m.to_name))
+                    .unwrap_or_default();
+                Some(OsdRow::message("Dual output", format!("On: {to}"), false))
+            }
+            Action::NextOutput => {
+                let name = self.next_output()?;
+                Some(OsdRow::message("Output", short(&name), false))
+            }
+            _ => None,
+        }
     }
 
     pub(super) fn group_action(

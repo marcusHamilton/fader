@@ -88,53 +88,25 @@ impl App {
         }
     }
 
+    /// Runs a hotkey's actions, shows the popup and returns what happened,
+    /// e.g. "Everything: 60%; Discord: 80%" for `fader do`.
     pub(super) fn run_actions(&mut self, actions: &[Action]) -> String {
+        // What's playing is read once, and only if an action needs it.
+        let mut playing: Option<(Vec<Stream>, Option<String>)> = None;
         let mut said = Vec::new();
-        let mut cache: Option<(Vec<Stream>, Option<String>)> = None;
-        for action in actions {
-            let line = match *action {
-                Action::Up(Target::Group(c))
-                | Action::Down(Target::Group(c))
-                | Action::ToggleMute(Target::Group(c))
-                | Action::Set(Target::Group(c), _) => {
-                    let (list, focused) = cache.get_or_insert_with(|| {
+        for &action in actions {
+            let line = match action.target() {
+                Some(Target::Group(g)) => {
+                    let (list, focused) = playing.get_or_insert_with(|| {
                         let list = self.streams();
                         let focused = self.front_exe(&list);
                         (list, focused)
                     });
-                    self.group_action(c, *action, list, focused.as_deref())
+                    self.group_action(g, action, list, focused.as_deref())
                 }
-                Action::Up(Target::Master)
-                | Action::Down(Target::Master)
-                | Action::ToggleMute(Target::Master)
-                | Action::Set(Target::Master, _) => self.master_action(*action),
-                Action::Up(Target::Mirror)
-                | Action::Down(Target::Mirror)
-                | Action::ToggleMute(Target::Mirror)
-                | Action::Set(Target::Mirror, _) => self.mirror_action(*action),
-                Action::ToggleMirror => {
-                    if self.dual.is_some() {
-                        self.stop_dual();
-                        ("Dual output".into(), "Off".into(), None)
-                    } else if self.start_dual(true) {
-                        let to = self
-                            .dual
-                            .as_ref()
-                            .map(|d| d.to.description.clone())
-                            .unwrap_or_default();
-                        ("Dual output".into(), format!("On: {to}"), None)
-                    } else {
-                        ("Dual output".into(), "Couldn't start".into(), None)
-                    }
-                }
-                Action::NextOutput => match self.next_output() {
-                    Some(name) => ("Output".into(), name, None),
-                    None => ("Output".into(), "No other output".into(), None),
-                },
-                Action::Reload => {
-                    self.reload();
-                    ("Settings".into(), "Reloaded".into(), None)
-                }
+                Some(Target::Master) => self.master_action(action),
+                Some(Target::Mirror) => self.mirror_action(action),
+                None => self.switch_action(action),
             };
             said.push(line);
         }
@@ -145,9 +117,39 @@ impl App {
         }
         self.refresh_window();
         said.iter()
-            .map(|(l, v, _)| format!("{l}: {v}"))
+            .map(|(label, value, _)| format!("{label}: {value}"))
             .collect::<Vec<_>>()
             .join("; ")
+    }
+
+    /// Dual output on or off, the next output, or reloading the settings.
+    fn switch_action(&mut self, action: Action) -> (String, String, Option<f32>) {
+        let (label, value) = match action {
+            Action::ToggleMirror if self.dual.is_some() => {
+                self.stop_dual();
+                ("Dual output", "Off".to_string())
+            }
+            Action::ToggleMirror if self.start_dual(true) => {
+                let to = self
+                    .dual
+                    .as_ref()
+                    .map(|d| d.to.description.clone())
+                    .unwrap_or_default();
+                ("Dual output", format!("On: {to}"))
+            }
+            Action::ToggleMirror => ("Dual output", "Couldn't start".to_string()),
+            Action::NextOutput => (
+                "Output",
+                self.next_output()
+                    .unwrap_or_else(|| "No other output".into()),
+            ),
+            // Reload; level actions have a target and never come here.
+            _ => {
+                self.reload();
+                ("Settings", "Reloaded".to_string())
+            }
+        };
+        (label.into(), value, None)
     }
 
     pub(super) fn group_action(

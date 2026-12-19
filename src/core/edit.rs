@@ -3,6 +3,7 @@
 
 use crate::core::config::{Action, AppRule, Binding, Config, Group, Target};
 use crate::core::hotkey::Hotkey;
+use crate::core::mixer::SessionInfo;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyKind {
@@ -147,6 +148,40 @@ impl Config {
             .iter()
             .find(|b| b.actions == want)
             .map(|b| b.hotkey)
+    }
+
+    /// The group other than `except` that already has `rule`, if any:
+    /// adding it to `except` would move it from there.
+    pub fn group_holding(&self, rule: &AppRule, except: usize) -> Option<&Group> {
+        self.groups
+            .iter()
+            .enumerate()
+            .find(|(i, group)| *i != except && group.apps.contains(rule))
+            .map(|(_, group)| group)
+    }
+
+    /// The apps playing now that could be added to group `g`: each once,
+    /// leaving out system sounds and apps already there.
+    pub fn apps_to_offer<'a>(
+        &self,
+        g: usize,
+        playing: impl IntoIterator<Item = &'a SessionInfo>,
+    ) -> Vec<String> {
+        let here = self
+            .groups
+            .get(g)
+            .map(|group| group.apps.as_slice())
+            .unwrap_or_default();
+        let mut offer: Vec<String> = Vec::new();
+        for session in playing {
+            let fresh = !session.system
+                && !offer.contains(&session.exe)
+                && !here.contains(&AppRule::Exe(session.exe.clone()));
+            if fresh {
+                offer.push(session.exe.clone());
+            }
+        }
+        offer
     }
 
     /// The hotkeys that touch group `c`, for showing next to it.
@@ -565,5 +600,31 @@ mod tests {
     fn rules_read_as_plain_words() {
         assert_eq!(rule_label(&AppRule::Other), "Everything else");
         assert_eq!(rule_label(&AppRule::Exe("spotify".into())), "Spotify");
+    }
+
+    #[test]
+    fn only_new_apps_are_offered_and_moves_are_named() {
+        let c = Config::parse(
+            "[[group]]\nname = \"Game\"\napps = [\"valorant\"]\n[[group]]\nname = \"Chat\"\napps = [\"discord\"]",
+        )
+        .unwrap();
+        let playing = |exe: &str, system| SessionInfo {
+            pid: 1,
+            exe: exe.into(),
+            system,
+        };
+        let sessions = [
+            playing("valorant", false),
+            playing("discord", false),
+            playing("discord", false),
+            playing("", true),
+        ];
+        assert_eq!(c.apps_to_offer(0, &sessions), vec!["discord".to_string()]);
+        let discord = AppRule::Exe("discord".into());
+        assert_eq!(
+            c.group_holding(&discord, 0).map(|g| g.name.as_str()),
+            Some("Chat")
+        );
+        assert!(c.group_holding(&discord, 1).is_none());
     }
 }

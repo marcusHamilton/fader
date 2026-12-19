@@ -116,92 +116,80 @@ impl App {
         }
     }
 
-    pub(super) fn picker(&mut self, p: Pick) -> PickerView {
+    /// The list page for choosing an output or an app, remembering what
+    /// each row stands for.
+    pub(super) fn picker(&mut self, pick: Pick) -> PickerView {
+        let (view, choices) = match pick {
+            Pick::Output => self.output_picker(),
+            Pick::App(g) => self.app_picker(g),
+        };
+        self.choices = choices;
+        view
+    }
+
+    fn output_picker(&self) -> (PickerView, Vec<Choice>) {
+        let (sinks, default) = Self::sinks_and_default();
+        let current = self.current_output(default.as_deref());
+        let items = sinks
+            .iter()
+            .map(|sink| PickItem {
+                label: sink.description.clone(),
+                detail: String::new(),
+                selected: current.as_deref() == Some(&sink.name),
+            })
+            .collect();
+        let choices = sinks.into_iter().map(|s| Choice::Device(s.name)).collect();
+        let view = PickerView {
+            title: "Output".into(),
+            items,
+            empty: "No output devices found.".into(),
+        };
+        (view, choices)
+    }
+
+    /// Apps playing now, then the catch-alls group `g` doesn't have yet.
+    fn app_picker(&self, g: usize) -> (PickerView, Vec<Choice>) {
+        let config = &self.settings.config;
+        let streams = self.streams();
+        let playing = config.apps_to_offer(g, streams.iter().map(|s| &s.info));
+        let moves_from = |rule: &AppRule| {
+            config
+                .group_holding(rule, g)
+                .map(|other| format!("Moves from {}", other.name))
+        };
         let mut items = Vec::new();
         let mut choices = Vec::new();
-        match p {
-            Pick::Output => {
-                let (sinks, default) = Self::sinks_and_default();
-                let current = self.current_output(default.as_deref());
-                for s in sinks {
-                    items.push(PickItem {
-                        label: s.description.clone(),
-                        detail: String::new(),
-                        selected: current.as_deref() == Some(&s.name),
-                    });
-                    choices.push(Choice::Device(s.name));
-                }
-                self.choices = choices;
-                PickerView {
-                    title: "Output".into(),
-                    items,
-                    empty: "No output devices found.".into(),
-                }
-            }
-            Pick::App(c) => {
-                let here = self
-                    .settings
-                    .config
-                    .groups
-                    .get(c)
-                    .map(|ch| ch.apps.clone())
-                    .unwrap_or_default();
-                let owner_of = |rule: &AppRule| {
-                    self.settings
-                        .config
-                        .groups
-                        .iter()
-                        .enumerate()
-                        .find(|(i, ch)| *i != c && ch.apps.contains(rule))
-                        .map(|(_, ch)| format!("Moves from {}", ch.name))
-                        .unwrap_or_default()
-                };
-                let mut exes: Vec<String> = Vec::new();
-                for s in self.streams() {
-                    let rule = AppRule::Exe(s.info.exe.clone());
-                    if !s.info.system && !exes.contains(&s.info.exe) && !here.contains(&rule) {
-                        exes.push(s.info.exe);
-                    }
-                }
-                for e in exes {
-                    let rule = AppRule::Exe(e.clone());
-                    let moves = owner_of(&rule);
-                    items.push(PickItem {
-                        label: pretty_app(&e),
-                        detail: if moves.is_empty() {
-                            "Playing now".into()
-                        } else {
-                            moves
-                        },
-                        selected: false,
-                    });
-                    choices.push(Choice::Rule(rule));
-                }
-                for rule in [AppRule::Other, AppRule::Focused, AppRule::System] {
-                    if here.contains(&rule) {
-                        continue;
-                    }
-                    let detail = match (&rule, owner_of(&rule)) {
-                        (_, m) if !m.is_empty() => m,
-                        (AppRule::Other, _) => "Every app not in a group".into(),
-                        (AppRule::Focused, _) => "Whatever app is in front, like your game".into(),
-                        _ => "Notification and alert sounds".into(),
-                    };
-                    items.push(PickItem {
-                        label: rule_label(&rule),
-                        detail,
-                        selected: false,
-                    });
-                    choices.push(Choice::Rule(rule));
-                }
-                self.choices = choices;
-                PickerView {
-                    title: "Add an app".into(),
-                    items,
-                    empty: "Start the app so it plays a sound, then come back here.".into(),
-                }
-            }
+        for exe in playing {
+            let rule = AppRule::Exe(exe.clone());
+            items.push(PickItem {
+                label: pretty_app(&exe),
+                detail: moves_from(&rule).unwrap_or_else(|| "Playing now".into()),
+                selected: false,
+            });
+            choices.push(Choice::Rule(rule));
         }
+        let here = config
+            .groups
+            .get(g)
+            .map(|group| group.apps.as_slice())
+            .unwrap_or_default();
+        for rule in [AppRule::Other, AppRule::Focused, AppRule::System] {
+            if here.contains(&rule) {
+                continue;
+            }
+            items.push(PickItem {
+                label: rule_label(&rule),
+                detail: moves_from(&rule).unwrap_or_else(|| catch_all_detail(&rule).into()),
+                selected: false,
+            });
+            choices.push(Choice::Rule(rule));
+        }
+        let view = PickerView {
+            title: "Add an app".into(),
+            items,
+            empty: "Start the app so it plays a sound, then come back here.".into(),
+        };
+        (view, choices)
     }
 
     /// Does what the window asked. Returns whether the window needs a fresh screen.
@@ -380,5 +368,14 @@ impl App {
             }
             Err(text) => Notice { text, error: true },
         }
+    }
+}
+
+/// What a catch-all app rule covers, in a few words.
+fn catch_all_detail(rule: &AppRule) -> &'static str {
+    match rule {
+        AppRule::Other => "Every app not in a group",
+        AppRule::Focused => "Whatever app is in front, like your game",
+        _ => "Notification and alert sounds",
     }
 }

@@ -99,6 +99,33 @@ pub enum MenuItem {
     Separator,
 }
 
+impl MenuItem {
+    /// A line that does something when picked.
+    pub fn action(id: u32, text: impl Into<String>) -> MenuItem {
+        MenuItem::check(id, text, false)
+    }
+
+    /// A line with a tick when `on`.
+    pub fn check(id: u32, text: impl Into<String>, on: bool) -> MenuItem {
+        MenuItem::Item {
+            id,
+            text: text.into(),
+            checked: on,
+            enabled: true,
+        }
+    }
+
+    /// A greyed-out line that only informs.
+    pub fn note(text: impl Into<String>) -> MenuItem {
+        MenuItem::Item {
+            id: 0,
+            text: text.into(),
+            checked: false,
+            enabled: false,
+        }
+    }
+}
+
 /// Shows the menu at the mouse and returns the chosen id, or 0.
 pub fn show_menu(hwnd: HWND, items: &[MenuItem]) -> u32 {
     // SAFETY: plain call that returns a new menu handle, destroyed below.

@@ -276,7 +276,7 @@ impl App {
         }
     }
 
-    fn toggle_mirror(&mut self) {
+    pub(super) fn toggle_mirror(&mut self) {
         if self.mirror.is_some() {
             self.stop_mirror();
         } else {
@@ -288,17 +288,7 @@ impl App {
     /// The list of output devices, as a menu under the output button.
     fn output_menu(&mut self) {
         let devices = self.devices();
-        let default = audio::default_output_id(&self.en);
-        let items: Vec<MenuItem> = devices
-            .iter()
-            .enumerate()
-            .map(|(i, d)| MenuItem::Item {
-                id: CMD_DEVICE + i as u32,
-                text: d.name.clone(),
-                checked: Some(&d.id) == default.as_ref(),
-                enabled: true,
-            })
-            .collect();
+        let items = self.device_items(&devices);
         let chosen = ui::show_menu(self.dialog_owner(), &items);
         let device = chosen
             .checked_sub(CMD_DEVICE)
@@ -309,7 +299,7 @@ impl App {
     }
 
     /// The window a menu or file box belongs to: the mixer if it's open.
-    fn dialog_owner(&self) -> HWND {
+    pub(super) fn dialog_owner(&self) -> HWND {
         self.flyout.as_ref().map_or(self.hwnd, |f| f.hwnd)
     }
 

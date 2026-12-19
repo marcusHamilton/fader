@@ -29,6 +29,18 @@ pub struct OsdRow {
     pub muted: bool,
 }
 
+impl OsdRow {
+    /// A row with words only, no level bar. Greyed out when `dim`.
+    pub fn message(label: &str, value: impl Into<String>, dim: bool) -> OsdRow {
+        OsdRow {
+            label: label.into(),
+            value: value.into(),
+            level: None,
+            muted: dim,
+        }
+    }
+}
+
 const MAX_ROWS: usize = 4;
 const HIDE_TIMER: usize = 77;
 const SHOWN_MS: u32 = 1400;
