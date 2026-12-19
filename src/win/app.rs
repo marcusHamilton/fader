@@ -41,11 +41,14 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, KillTimer, PostQuitMessage,
-    RegisterClassW, RegisterWindowMessageW, SetTimer, TranslateMessage, CS_DBLCLKS, MSG,
-    SW_SHOWNORMAL, WINDOW_EX_STYLE, WM_DESTROY, WM_HOTKEY, WM_LBUTTONDBLCLK, WM_RBUTTONUP,
-    WM_TIMER, WNDCLASSW, WS_OVERLAPPED,
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, FindWindowW, GetMessageW, KillTimer,
+    PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetTimer,
+    TranslateMessage, CS_DBLCLKS, MSG, SW_SHOWNORMAL, WINDOW_EX_STYLE, WM_CLOSE, WM_DESTROY,
+    WM_HOTKEY, WM_LBUTTONDBLCLK, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_OVERLAPPED,
 };
+
+/// Sent by a second copy of Fader (the Start menu shortcut) to open the window.
+const WM_OPEN_WINDOW: u32 = 0x8000 + 7;
 
 const POLL_TIMER: usize = 1;
 const FLYOUT_TIMER: usize = 2;
@@ -118,7 +121,11 @@ pub fn run(args: Vec<String>) -> i32 {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let _mutex = CreateMutexW(None, true, w!("Local\\FaderAudioMixer"));
         if GetLastError() == ERROR_ALREADY_EXISTS {
-            return 0; // already running; its tray icon is there
+            // Already running: open its window, as the Start menu shortcut expects.
+            if let Ok(h) = FindWindowW(w!("FaderMain"), None) {
+                let _ = PostMessageW(Some(h), WM_OPEN_WINDOW, WPARAM(0), LPARAM(0));
+            }
+            return 0;
         }
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     }
@@ -290,6 +297,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             } else if event == WM_LBUTTONDBLCLK {
                 with_app(|a| a.open_flyout());
             }
+            LRESULT(0)
+        }
+        WM_OPEN_WINDOW => {
+            with_app(|a| a.open_flyout());
             LRESULT(0)
         }
         WM_DESTROY => {
@@ -1836,6 +1847,17 @@ fn cli(args: &[String]) -> i32 {
                 }
             }
         }
+        "--quit" => {
+            // Used by the installer and uninstaller to close a running Fader.
+            match unsafe { FindWindowW(w!("FaderMain"), None) } {
+                Ok(h) => {
+                    let _ = unsafe { PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+                    println!("Fader is closing.");
+                }
+                Err(_) => println!("Fader isn't running."),
+            }
+            0
+        }
         "--key" => {
             for k in &args[1..] {
                 match Hotkey::parse(k) {
@@ -1854,6 +1876,7 @@ fn cli(args: &[String]) -> i32 {
             println!("  fader --devices       list output devices");
             println!("  fader --apps          list apps playing sound and their channels");
             println!("  fader --check [file]  check the settings file");
+            println!("  fader --quit          close the running Fader");
             println!("  fader --check-mirror  try opening the dual output devices");
             println!("  fader --export <file> save your settings to a file");
             println!(

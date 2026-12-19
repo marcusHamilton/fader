@@ -18,6 +18,20 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
+      - run: cargo build --release
+      - name: Smoke test the Linux binary
+        run: |
+          ./target/release/fader --check fader.toml
+          ./target/release/fader --help
+          ls -l target/release/fader
+      - name: Package
+        run: |
+          mkdir dist
+          cp target/release/fader fader.toml README.md dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fader-linux-x64
+          path: dist/
 
   windows:
     name: Windows build
@@ -46,11 +60,17 @@ jobs:
           Run '--devices' | Out-Null
           Run '--apps' | Out-Null
           (Get-Item $exe).Length / 1KB | ForEach-Object { "fader.exe is {0:N0} KB" -f $_ }
+      - name: Build the installer
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          & "${env:ProgramFiles(x86)}\NSIS\makensis.exe" -V2 "-DVERSION=$version" "-DEXE=..\target\release\fader.exe" installer\fader.nsi
+          if ($LASTEXITCODE -ne 0) { throw "makensis failed" }
       - name: Package
         shell: pwsh
         run: |
           New-Item -ItemType Directory dist | Out-Null
-          Copy-Item target\release\fader.exe, fader.toml, README.md dist\
+          Copy-Item target\release\fader.exe, fader.toml, README.md, installer\Fader-*-setup.exe dist\
       - uses: actions/upload-artifact@v4
         with:
           name: fader-windows-x64

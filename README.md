@@ -1,7 +1,7 @@
 # Fader
 
-A small Windows tray app that does the three Voicemeeter Banana jobs most
-gamers use it for, without a virtual audio driver:
+A small Windows (and Linux) tray app that does the three Voicemeeter Banana
+jobs most gamers use it for, without a virtual audio driver:
 
 - **Separate volume groups**, e.g. everything on one level and Discord on
   another, changed with hotkeys (bare F keys or combos) while you play.
@@ -10,7 +10,7 @@ gamers use it for, without a virtual audio driver:
 - **Split output**: send an app (say Discord) to one device and everything
   else to another.
 
-It's one ~900 KB exe, uses no driver, adds nothing to the sound path unless
+It's one ~900 KB exe (or a Windows installer), uses no driver, adds nothing to the sound path unless
 dual output is on, and idles at close to zero CPU.
 
 ## The window
@@ -21,6 +21,8 @@ above the tray, drawn with Windows' own Direct2D so it stays light:
 - **Mixer:** a slider and mute button per group, showing which apps are in it
   right now and its hotkeys. Scroll over a group to nudge it. The pill at the
   top switches your output device; dual output has its own switch and level.
+- **Settings:** start with Windows, the level popup, the settings file, and
+  **Export / Import** to back up your setup or move it to another PC.
 - **Edit groups:** make, rename and delete groups; add apps from what's
   playing now, from an exe file, or a catch-all (everything else, the window
   in front, Windows sounds); click a hotkey and press the new keys; set a
@@ -36,9 +38,9 @@ on any OS.
 
 | Job | How Fader does it |
 | --- | --- |
-| Per-app volume | Sets each app's own level in the Windows mixer (WASAPI sessions), so it's the same slider you'd see in Volume mixer. No extra processing. |
+| Per-app volume | Sets each app's own level in the Windows mixer (WASAPI sessions), so it's the same slider you'd see in Volume mixer. It doesn't touch a game's own in-game volume setting; the two multiply. No extra processing. |
 | Hotkeys | Windows global hotkeys (`RegisterHotKey`). They work over games, held keys repeat. |
-| Dual output | Records what the main device is playing (WASAPI loopback, as screen recorders do) and plays it on the second device. A small self-correcting buffer keeps the two sound cards' clocks from drifting apart. |
+| Dual output | Records what the main device is playing (WASAPI loopback, as screen recorders do) and plays it on the second device. A small self-correcting buffer keeps the two sound cards' clocks from drifting apart, and it uses Windows' low-latency mode where the driver allows it. |
 | Split output | The per-app "Output device" setting from Settings > Sound > Volume mixer, set for you. |
 | Switch default device | The same call the Sound control panel makes. |
 
@@ -47,10 +49,10 @@ on any OS.
 - **No virtual inputs or cables.** You can't route a mic through it, mix your
   mic into a stream, or add EQ or compression. If you use Voicemeeter for
   your mic, keep that part (or use your mic's own software).
-- **The second device in dual output is about 40 to 60 ms behind the first.**
-  Fine for speakers in the room while you wear headphones; you'd notice it if
-  you listened to both closely at once. Voicemeeter's own buffering is in the
-  same range.
+- **The second device in dual output is a little behind the first:** about
+  25 ms with drivers that support Windows' low-latency mode, about 35 ms
+  otherwise (planned figures; measure on your own hardware). Fine for speakers
+  in the room while you wear headphones.
 - **Split output uses an undocumented Windows setting** (the one EarTrumpet and
   SoundSwitch use). It's been stable since Windows 10 1803, but Microsoft
   could change it. Some apps only move after they restart.
@@ -59,6 +61,14 @@ on any OS.
   hotkeys still work.
 
 ## Try it
+
+**Installer:** run `Fader-<version>-setup.exe`. It installs just for you (no
+admin prompt) into `%LOCALAPPDATA%\Programs\Fader`, adds Fader to the Start
+menu and to Settings > Apps for uninstalling. Running a newer installer
+updates in place and keeps your settings (they live in `%APPDATA%\Fader`).
+Uninstalling keeps them too, unless you tick the box to remove them.
+
+**Portable:**
 
 1. Put `fader.exe` anywhere (a `fader.toml` next to it makes it portable;
    otherwise settings live in `%APPDATA%\Fader\fader.toml`, made on first run).
@@ -69,7 +79,8 @@ on any OS.
    (Fader's tray menu > Output device does this), and set Discord's output
    device to Default.
 
-The exe isn't code-signed, so SmartScreen will warn the first time.
+Neither the exe nor the installer is code-signed, so SmartScreen will warn the
+first time (More info > Run anyway).
 
 ### Default groups and hotkeys
 
@@ -101,22 +112,54 @@ level popup switch. `fader.exe --check`
 tells you if a change has a mistake, and `fader.exe --apps` shows what's
 playing and which channel each app is in.
 
+### Moving your setup
+
+Settings > Export saves your groups, hotkeys and devices to one file; Import
+on another PC (Windows or Linux) checks it and uses it, keeping the settings
+it replaces as `fader.backup.toml`. From a terminal:
+`fader --export my-setup.toml` and `fader --import my-setup.toml`.
+
 ### Checking dual output
 
 Set `[mirror] to = "part of your speakers' name"`, then run
 `fader.exe --check-mirror`. It opens both devices the way dual output does and
 tells you if anything is wrong, without playing anything.
 
+## Linux
+
+The same app and window on Linux with PipeWire or PulseAudio:
+
+- **Levels** are each app's own volume in the sound server (what
+  `pavucontrol` shows), set with `pactl`.
+- **Hotkeys** work on X11 desktops. Wayland doesn't let apps grab keys, so
+  there you bind keys in your desktop's keyboard shortcuts to commands like
+  `fader do "up Everything"` or `fader do "down Everything; up Discord"`.
+  `@focused` (the window in front) also needs X11.
+- **Dual output** makes a combined device that plays to both outputs; the
+  sound server keeps them in step, so there's no extra delay to tune.
+- **Settings** live in `~/.config/fader/fader.toml`, the log in
+  `~/.local/state/fader/fader.log`. Start when you log in adds
+  `~/.config/autostart/fader.desktop`.
+
+Run `fader` to start it and open the window, `fader open` to open it again,
+`fader --background` to start without it, `fader quit` to stop. Export and
+import use your desktop's file dialog (zenity or kdialog). It uses about 8 MB
+in the background and 27 MB with the window open.
+
 ## Building
 
 ```
 cargo test                      # the core logic, on any OS
-cargo build --release           # on Windows
-cargo build --release --target x86_64-pc-windows-gnu   # from Linux with mingw-w64
+cargo build --release           # on Windows, or the Linux app on Linux
+cargo build --release --target x86_64-pc-windows-gnu   # Windows exe from Linux with mingw-w64
+makensis -DVERSION=0.1.0 installer/fader.nsi            # the Windows installer
 ```
 
-`src/core` holds everything that doesn't touch Windows (settings, hotkey
-parsing, which app belongs to which channel, the dual-output drift buffer) and
-is tested on any OS. `src/win` is the Windows side.
+`src/core` holds everything that doesn't touch the OS: settings, hotkey
+parsing, which app belongs to which group, the dual-output drift buffer, and
+the whole window's layout and behaviour (what each click, drag and key does).
+It's tested on any OS. `src/win` and `src/linux` are thin layers that read
+what's playing, set levels and draw the layout; `src/skia.rs` draws it on
+Linux and for the preview screenshots.
 
 Logs go to `%APPDATA%\Fader\fader.log`.
