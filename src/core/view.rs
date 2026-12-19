@@ -161,10 +161,18 @@ pub struct GroupEditView {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct SettingsView {
+    pub start_with_windows: bool,
+    pub popup: bool,
+    pub version: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub enum Screen {
     Mixer(MixerView),
     Groups(Vec<GroupSummary>),
     Group(GroupEditView),
+    Settings(SettingsView),
 }
 
 /// Text width in DIPs. Windows asks DirectWrite; tests use an estimate.
@@ -206,6 +214,9 @@ pub enum Hit {
     StartSwitch,
     KeyChip(KeyKind),
     DeleteGroup,
+    StartupSwitch,
+    PopupSwitch,
+    OpenFile,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -334,6 +345,7 @@ pub fn layout(screen: &Screen, theme: &Theme, ui: &Interaction, m: &dyn Measure)
         Screen::Mixer(v) => layout_mixer(&mut l, v, theme, ui, m),
         Screen::Groups(g) => layout_groups(&mut l, g, theme, ui, m),
         Screen::Group(g) => layout_group(&mut l, g, theme, ui, m),
+        Screen::Settings(v) => layout_settings(&mut l, v, theme, ui),
     }
     // Background goes first.
     l.prims.insert(
@@ -625,6 +637,119 @@ fn section_label(l: &mut Layout, t: &Theme, y: f32, text: &str) -> f32 {
         align: Align::Left,
     });
     y + 22.0
+}
+
+fn layout_settings(l: &mut Layout, v: &SettingsView, t: &Theme, ui: &Interaction) {
+    let header = page_header(l, t, ui, "Settings");
+    let accent = channel_color("", 0);
+    let w = WIDTH - 2.0 * PAD;
+    let mut y = header.bottom() + 10.0;
+
+    let row_h = 64.0;
+    let rows = [
+        (
+            "Start with Windows",
+            "Open Fader in the tray when you sign in",
+            v.start_with_windows,
+            Hit::StartupSwitch,
+        ),
+        (
+            "Level popup",
+            "Show the level when a hotkey changes it",
+            v.popup,
+            Hit::PopupSwitch,
+        ),
+    ];
+    let card = Rect::new(PAD, y, w, row_h * rows.len() as f32);
+    l.prims.push(Prim::Rect {
+        r: card,
+        radius: 10.0,
+        fill: t.card,
+        stroke: Some(t.border),
+    });
+    for (i, (title, detail, on, hit)) in rows.into_iter().enumerate() {
+        let row = Rect::new(card.x, card.y + i as f32 * row_h, card.w, row_h);
+        if i > 0 {
+            l.prims.push(Prim::Rect {
+                r: Rect::new(row.x + 14.0, row.y, row.w - 28.0, 1.0),
+                radius: 0.0,
+                fill: t.border,
+                stroke: None,
+            });
+        }
+        l.prims.push(Prim::Text {
+            r: Rect::new(row.x + 16.0, row.y + 12.0, row.w - 90.0, 20.0),
+            text: title.into(),
+            size: 13.5,
+            bold: true,
+            color: t.text,
+            align: Align::Left,
+        });
+        l.prims.push(Prim::Text {
+            r: Rect::new(row.x + 16.0, row.y + 32.0, row.w - 90.0, 18.0),
+            text: detail.into(),
+            size: 12.0,
+            bold: false,
+            color: t.text2,
+            align: Align::Left,
+        });
+        toggle(
+            l,
+            t,
+            ui,
+            Rect::new(row.right() - 58.0, row.center_y() - 11.0, 42.0, 22.0),
+            on,
+            accent,
+            hit,
+        );
+        // The whole row flips the switch, not just the switch itself.
+        l.hits.push((row, hit));
+    }
+    y = card.bottom() + GAP;
+
+    let file = Rect::new(PAD, y, w, row_h);
+    let hov = ui.hover == Some(Hit::OpenFile);
+    l.prims.push(Prim::Rect {
+        r: file,
+        radius: 10.0,
+        fill: if hov { t.card_hover } else { t.card },
+        stroke: Some(t.border),
+    });
+    l.prims.push(Prim::Text {
+        r: Rect::new(file.x + 16.0, file.y + 12.0, file.w - 60.0, 20.0),
+        text: "Settings file".into(),
+        size: 13.5,
+        bold: true,
+        color: t.text,
+        align: Align::Left,
+    });
+    l.prims.push(Prim::Text {
+        r: Rect::new(file.x + 16.0, file.y + 32.0, file.w - 60.0, 18.0),
+        text: "Dual output devices, routes and more".into(),
+        size: 12.0,
+        bold: false,
+        color: t.text2,
+        align: Align::Left,
+    });
+    l.prims.push(Prim::Icon {
+        icon: Icon::ChevronRight,
+        cx: file.right() - 18.0,
+        cy: file.center_y(),
+        size: 11.0,
+        color: t.text2,
+    });
+    l.hits.push((file, Hit::OpenFile));
+    y = file.bottom() + 6.0;
+
+    l.prims.push(Prim::Text {
+        r: Rect::new(PAD + 4.0, y, w - 8.0, 26.0),
+        text: v.version.clone(),
+        size: 11.5,
+        bold: false,
+        color: t.text2,
+        align: Align::Left,
+    });
+    l.height = y + 26.0 + PAD;
 }
 
 fn layout_groups(
@@ -1519,6 +1644,31 @@ mod tests {
                 assert!(r.right() <= WIDTH + 0.01, "{r:?} spills out");
             }
         }
+    }
+
+    #[test]
+    fn settings_page() {
+        let v = SettingsView {
+            start_with_windows: false,
+            popup: true,
+            version: "Fader 0.1.0".into(),
+        };
+        let l = lay(&Screen::Settings(v));
+        for h in [
+            Hit::Back,
+            Hit::StartupSwitch,
+            Hit::PopupSwitch,
+            Hit::OpenFile,
+        ] {
+            assert!(find(&l, h).is_some(), "{h:?}");
+        }
+        // Clicking the row's text flips it too.
+        let label = l.prims.iter().find_map(|p| match p {
+            Prim::Text { r, text, .. } if text == "Start with Windows" => Some(*r),
+            _ => None,
+        });
+        let r = label.unwrap();
+        assert_eq!(l.hit(r.x + 5.0, r.center_y()), Some(Hit::StartupSwitch));
     }
 
     #[test]

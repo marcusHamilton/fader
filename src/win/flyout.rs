@@ -78,6 +78,7 @@ pub enum Page {
     Mixer,
     Groups,
     Group(usize),
+    Settings,
 }
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
@@ -830,7 +831,20 @@ impl Flyout {
                     Some(Hit::Mute(slot)) => cmds.push(UiCmd::ToggleMute(slot)),
                     Some(Hit::MirrorSwitch) => cmds.push(UiCmd::ToggleMirror),
                     Some(Hit::Output) => cmds.push(UiCmd::OutputMenu),
-                    Some(Hit::Settings) => cmds.push(UiCmd::OpenSettings),
+                    Some(Hit::Settings) => self.go(Page::Settings, &mut cmds),
+                    Some(Hit::OpenFile) => cmds.push(UiCmd::OpenSettings),
+                    Some(Hit::StartupSwitch) => {
+                        if let Some(Screen::Settings(v)) = &self.screen {
+                            cmds.push(UiCmd::Edit(crate::core::edit::Edit::SetStartWithWindows(
+                                !v.start_with_windows,
+                            )));
+                        }
+                    }
+                    Some(Hit::PopupSwitch) => {
+                        if let Some(Screen::Settings(v)) = &self.screen {
+                            cmds.push(UiCmd::Edit(crate::core::edit::Edit::SetPopup(!v.popup)));
+                        }
+                    }
                     Some(Hit::EditGroups) => self.go(Page::Groups, &mut cmds),
                     Some(Hit::Back) => {
                         let to = if matches!(self.page, Page::Group(_)) {
@@ -982,7 +996,7 @@ impl Flyout {
                 } else if vk == VK_ESCAPE.0 as u32 {
                     match self.page {
                         Page::Mixer => cmds.extend(self.hide()),
-                        Page::Groups => self.go(Page::Mixer, &mut cmds),
+                        Page::Groups | Page::Settings => self.go(Page::Mixer, &mut cmds),
                         Page::Group(_) => self.go(Page::Groups, &mut cmds),
                     }
                     Some(LRESULT(0))

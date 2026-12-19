@@ -14,6 +14,8 @@ pub const DEFAULT_CONFIG: &str = include_str!("../../fader.toml");
 pub struct Config {
     pub step: u8,
     pub osd: bool,
+    /// Start Fader when you sign in to Windows.
+    pub start_with_windows: bool,
     pub channels: Vec<Channel>,
     pub mirror: MirrorConfig,
     pub routes: Vec<Route>,
@@ -115,12 +117,15 @@ struct RawGeneral {
     step: u8,
     #[serde(default = "yes")]
     osd: bool,
+    #[serde(default)]
+    start_with_windows: bool,
 }
 impl Default for RawGeneral {
     fn default() -> Self {
         RawGeneral {
             step: default_step(),
             osd: true,
+            start_with_windows: false,
         }
     }
 }
@@ -320,6 +325,7 @@ impl Config {
         Ok(Config {
             step: raw.general.step,
             osd: raw.general.osd,
+            start_with_windows: raw.general.start_with_windows,
             channels,
             mirror: MirrorConfig {
                 enabled: raw.mirror.enabled,

@@ -5,6 +5,7 @@
 [general]
 step = 5        # how many percent each volume key moves
 osd = true      # show a small level popup when a hotkey changes something
+start_with_windows = false   # true starts Fader when you sign in to Windows
 
 # Channels are groups of apps that share one level. Each hotkey press sets
 # every app in the channel to the same level, and apps opened later join at

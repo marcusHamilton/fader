@@ -38,6 +38,8 @@ pub enum Edit {
     SetStartLevel(usize, Option<u8>),
     SetKey(usize, KeyKind, Option<Hotkey>),
     Delete(usize),
+    SetStartWithWindows(bool),
+    SetPopup(bool),
 }
 
 pub fn rule_text(r: &AppRule) -> String {
@@ -220,6 +222,14 @@ impl Config {
                 self.refresh_texts();
                 Ok(Some(c))
             }
+            Edit::SetStartWithWindows(on) => {
+                self.start_with_windows = on;
+                Ok(None)
+            }
+            Edit::SetPopup(on) => {
+                self.osd = on;
+                Ok(None)
+            }
             Edit::Delete(c) => {
                 check(self, c)?;
                 let touches = |a: &Action| matches!(a, Action::Up(Target::Channel(x)) | Action::Down(Target::Channel(x)) | Action::ToggleMute(Target::Channel(x)) | Action::Set(Target::Channel(x), _) if *x == c);
@@ -261,8 +271,8 @@ impl Config {
         o.push_str("# Fader settings. Saved by Fader's group editor; you can still edit this\n");
         o.push_str("# by hand (see README.md for every option), then use Reload settings.\n\n");
         o.push_str(&format!(
-            "[general]\nstep = {}\nosd = {}\n",
-            self.step, self.osd
+            "[general]\nstep = {}\nosd = {}\nstart_with_windows = {}\n",
+            self.step, self.osd, self.start_with_windows
         ));
         for c in &self.channels {
             o.push_str(&format!(
@@ -319,7 +329,10 @@ mod tests {
         assert_eq!(a.mirror, b.mirror);
         assert_eq!(a.routes, b.routes);
         assert_eq!(a.outputs, b.outputs);
-        assert_eq!((a.step, a.osd), (b.step, b.osd));
+        assert_eq!(
+            (a.step, a.osd, a.start_with_windows),
+            (b.step, b.osd, b.start_with_windows)
+        );
         let mut ka: Vec<_> = a
             .bindings
             .iter()
@@ -443,6 +456,17 @@ mod tests {
         let back = Config::parse(&c.to_toml()).unwrap();
         same(&c, &back);
         assert!(c.apply(Edit::Delete(9)).is_err());
+    }
+
+    #[test]
+    fn general_settings_save() {
+        let mut c = cfg();
+        assert!(!c.start_with_windows, "off until you turn it on");
+        c.apply(Edit::SetStartWithWindows(true)).unwrap();
+        c.apply(Edit::SetPopup(false)).unwrap();
+        let back = Config::parse(&c.to_toml()).unwrap();
+        assert!(back.start_with_windows);
+        assert!(!back.osd);
     }
 
     #[test]

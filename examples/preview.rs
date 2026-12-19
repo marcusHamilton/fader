@@ -436,6 +436,11 @@ fn main() {
         })
     };
 
+    let settings = Screen::Settings(SettingsView {
+        start_with_windows: true,
+        popup: true,
+        version: "Fader 0.1.0".into(),
+    });
     let hover_slider = Interaction {
         hover: Some(Hit::Slider(Slot::Channel(0))),
         dragging: None,
@@ -473,6 +478,11 @@ fn main() {
             ),
             &fonts,
             &format!("{out}/group-{tag}.png"),
+        );
+        render(
+            &layout(&settings, &theme, &Interaction::default(), &fonts),
+            &fonts,
+            &format!("{out}/settings-{tag}.png"),
         );
     }
 }

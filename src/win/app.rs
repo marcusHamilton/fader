@@ -9,7 +9,7 @@ use crate::core::hotkey::Hotkey;
 use crate::core::mixer::{step_level, ChannelLevels, Matcher};
 use crate::core::view::{
     pretty_app, summarize_apps, ChannelView, GroupEditView, GroupSummary, MirrorView, MixerView,
-    Screen, Slot,
+    Screen, SettingsView, Slot,
 };
 use crate::win::audio::{
     self, foreground_exe, get_level, set_level, set_mute, LiveSession, NameCache, PerAppRouting,
@@ -195,6 +195,9 @@ pub fn run(args: Vec<String>) -> i32 {
         app.path.display()
     ));
     app.register_hotkeys();
+    if config_err.is_none() {
+        app.sync_startup();
+    }
     if app.config.mirror.enabled {
         app.start_mirror(false);
     }
@@ -698,6 +701,7 @@ impl App {
                     }
                 }
                 self.unroute_removed();
+                self.sync_startup();
                 self.poll();
                 self.update_tip();
                 self.message("Settings", "Reloaded");
@@ -881,7 +885,7 @@ impl App {
         items.push(MenuItem::Item {
             id: CMD_STARTUP,
             text: "Start with Windows".into(),
-            checked: startup_enabled(),
+            checked: self.config.start_with_windows,
             enabled: true,
         });
         items.push(MenuItem::Item {
@@ -910,7 +914,10 @@ impl App {
             }
             CMD_EDIT => open_with("notepad.exe", &self.path.display().to_string()),
             CMD_RELOAD => self.reload(),
-            CMD_STARTUP => set_startup(!startup_enabled()),
+            CMD_STARTUP => {
+                let on = !self.config.start_with_windows;
+                self.edit(Edit::SetStartWithWindows(on));
+            }
             CMD_LOG => open_with("explorer.exe", &data_dir().display().to_string()),
             CMD_QUIT => unsafe { PostQuitMessage(0) },
             id if id >= CMD_DEVICE => {
@@ -924,6 +931,16 @@ impl App {
 }
 
 impl App {
+    /// Keeps Windows' startup list in step with `start_with_windows`,
+    /// pointing at wherever this exe is now.
+    fn sync_startup(&self) {
+        if self.config.start_with_windows {
+            set_startup(true);
+        } else if startup_enabled() {
+            set_startup(false);
+        }
+    }
+
     fn open_flyout(&mut self) {
         if self.flyout.is_none() {
             self.flyout = Flyout::new();
@@ -1084,6 +1101,11 @@ impl App {
                     })
                     .collect(),
             ),
+            Page::Settings => Screen::Settings(SettingsView {
+                start_with_windows: self.config.start_with_windows,
+                popup: self.config.osd,
+                version: format!("Fader {}", env!("CARGO_PKG_VERSION")),
+            }),
             Page::Group(c) => {
                 let Some(ch) = self.config.channels.get(c) else {
                     if let Some(f) = &mut self.flyout {
@@ -1298,7 +1320,8 @@ impl App {
                         if !recording {
                             self.register_hotkeys();
                         }
-                        log("Settings saved from the group editor");
+                        self.sync_startup();
+                        log("Settings saved from the window");
                     }
                 }
             }
