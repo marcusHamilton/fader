@@ -433,6 +433,9 @@ impl Controller {
                 Some(Edit::SetAutoUpdate(!v.updates.auto))
             }
             (Hit::PopupSwitch, Some(Screen::Settings(v))) => Some(Edit::SetPopup(!v.popup)),
+            (Hit::FollowHeadphonesSwitch, Some(Screen::Settings(v))) => {
+                Some(Edit::SetFollowHeadphones(!v.follow_headphones))
+            }
             (Hit::StartSwitch, Some(Screen::Group(g))) => {
                 let Page::Group(index) = self.page else {
                     return None;

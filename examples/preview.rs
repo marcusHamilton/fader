@@ -146,6 +146,7 @@ mod shots {
         Screen::Settings(SettingsView {
             output: "Headphones".into(),
             mirror_device: Some("Speakers".into()),
+            follow_headphones: true,
             start_at_login: true,
             startup_title: "Start with Windows".into(),
             popup: true,

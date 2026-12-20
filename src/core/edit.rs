@@ -44,6 +44,7 @@ pub enum Edit {
     SetAutoUpdate(bool),
     /// Dual output's second device, by name.
     SetMirrorDevice(String),
+    SetFollowHeadphones(bool),
 }
 
 impl Edit {
@@ -60,7 +61,8 @@ impl Edit {
             | Edit::SetStartAtLogin(_)
             | Edit::SetPopup(_)
             | Edit::SetAutoUpdate(_)
-            | Edit::SetMirrorDevice(_) => None,
+            | Edit::SetMirrorDevice(_)
+            | Edit::SetFollowHeadphones(_) => None,
         }
     }
 }
@@ -236,6 +238,10 @@ impl Config {
                 Ok(None)
             }
             Edit::SetMirrorDevice(name) => self.set_mirror_device(&name).map(|()| None),
+            Edit::SetFollowHeadphones(on) => {
+                self.follow_headphones = on;
+                Ok(None)
+            }
         }
     }
 
@@ -382,8 +388,9 @@ impl Config {
             ));
         }
         o.push_str(&format!(
-            "\n[outputs]\ncycle = {}\n",
-            list(self.outputs.iter().cloned())
+            "\n[outputs]\ncycle = {}\nfollow_headphones = {}\n",
+            list(self.outputs.iter().cloned()),
+            self.follow_headphones
         ));
         o.push_str(&format!("\n[updates]\nauto = {}\n", self.updates.auto));
         if !self.updates.repo.is_empty() {
@@ -444,6 +451,7 @@ mod tests {
         assert_eq!(a.mirror, b.mirror);
         assert_eq!(a.routes, b.routes);
         assert_eq!(a.outputs, b.outputs);
+        assert_eq!(a.follow_headphones, b.follow_headphones);
         assert_eq!(
             (a.step, a.osd, a.start_at_login),
             (b.step, b.osd, b.start_at_login)
@@ -589,12 +597,14 @@ mod tests {
         c.apply(Edit::SetStartAtLogin(true)).unwrap();
         c.apply(Edit::SetPopup(false)).unwrap();
         c.apply(Edit::SetAutoUpdate(false)).unwrap();
+        c.apply(Edit::SetFollowHeadphones(true)).unwrap();
         c.updates.repo = "someone/fader".into();
         let back = Config::parse(&c.to_toml()).unwrap();
         assert!(!back.updates.auto);
         assert_eq!(back.updates.repo, "someone/fader");
         assert!(back.start_at_login);
         assert!(!back.osd);
+        assert!(back.follow_headphones);
     }
 
     #[test]

@@ -51,6 +51,90 @@ pub fn next_in_cycle<'a>(
     })
 }
 
+/// How much a device's name sounds like headphones: 0 for not at all. A
+/// Bluetooth pair shows up twice, as stereo headphones and as a hands-free
+/// headset for calls, and the stereo one should win.
+pub fn headphones_score(name: &str) -> u8 {
+    let name = name.to_lowercase();
+    let score = if name.contains("headphone") {
+        3
+    } else if ["earphone", "earbud", "buds", "airpods"]
+        .iter()
+        .any(|w| name.contains(w))
+    {
+        2
+    } else if name.contains("headset") {
+        1
+    } else {
+        0
+    };
+    if score > 1 && name.contains("hands-free") {
+        1
+    } else {
+        score
+    }
+}
+
+/// Follow headphones: makes headphones the main output when they're plugged
+/// in, and goes back to the device before when they're unplugged. It looks
+/// at the plugged-in outputs every so often and says what to switch to.
+#[derive(Debug, Default)]
+pub struct HeadphoneFollower {
+    /// The outputs at the last look; None before the first look.
+    known: Option<Vec<String>>,
+    /// The main output at the last look.
+    last_main: Option<String>,
+    /// The headphones switched to, and the main output before them.
+    followed: Option<(String, Option<String>)>,
+}
+
+impl HeadphoneFollower {
+    /// Takes a look at what's plugged in. Returns the device that should
+    /// become the main output, when it should change.
+    pub fn next_main<'a>(
+        &mut self,
+        devices: &'a [DeviceInfo],
+        main: Option<&str>,
+    ) -> Option<&'a DeviceInfo> {
+        let was_main = std::mem::replace(&mut self.last_main, main.map(str::to_string));
+        let ids = devices.iter().map(|d| d.id.clone()).collect();
+        // The first look only learns what's there: nothing was plugged in.
+        let known = self.known.replace(ids)?;
+        if let Some((phones, before)) = self.followed.take() {
+            if !devices.iter().any(|d| d.id == phones) {
+                return Self::back_to(devices, main, was_main.as_deref(), &phones, before);
+            }
+            self.followed = Some((phones, before));
+        }
+        let plugged = devices
+            .iter()
+            .filter(|d| !known.contains(&d.id) && headphones_score(&d.name) > 0)
+            .max_by_key(|d| headphones_score(&d.name))?;
+        self.followed = Some((plugged.id.clone(), was_main));
+        (Some(plugged.id.as_str()) != main).then_some(plugged)
+    }
+
+    /// The headphones were unplugged: back to the device before them, if
+    /// they were still the main output and that device is still here.
+    fn back_to<'a>(
+        devices: &'a [DeviceInfo],
+        main: Option<&str>,
+        was_main: Option<&str>,
+        phones: &str,
+        before: Option<String>,
+    ) -> Option<&'a DeviceInfo> {
+        if was_main != Some(phones) {
+            // You'd already moved to another output; leave that alone.
+            return None;
+        }
+        let before = before?;
+        devices
+            .iter()
+            .find(|d| d.id == before)
+            .filter(|d| Some(d.id.as_str()) != main)
+    }
+}
+
 /// The device id form that Windows' per-app output setting takes.
 pub fn per_app_device_id(endpoint_id: &str) -> String {
     format!(r"\\?\SWD#MMDEVAPI#{endpoint_id}#{{e6327cad-dcec-4949-ae8a-991e976a79d2}}")
@@ -59,6 +143,78 @@ pub fn per_app_device_id(endpoint_id: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn dev(id: &str, name: &str) -> DeviceInfo {
+        DeviceInfo {
+            id: id.into(),
+            name: name.into(),
+        }
+    }
+
+    #[test]
+    fn plugging_in_headphones_makes_them_main_and_unplugging_goes_back() {
+        let speakers = dev("spk", "Speakers (Realtek Audio)");
+        let phones = dev("hp", "Headphones (WH-1000XM4 Stereo)");
+        let mut f = HeadphoneFollower::default();
+        assert_eq!(
+            f.next_main(std::slice::from_ref(&speakers), Some("spk")),
+            None,
+            "first look"
+        );
+        let both = [speakers.clone(), phones.clone()];
+        assert_eq!(f.next_main(&both, Some("spk")), Some(&phones));
+        assert_eq!(f.next_main(&both, Some("hp")), None, "already there");
+        // Unplugged: the system fell back to something; Fader goes back.
+        let after = [speakers.clone(), dev("tv", "LG TV (NVIDIA)")];
+        assert_eq!(f.next_main(&after, Some("tv")), Some(&speakers));
+    }
+
+    #[test]
+    fn headphones_the_system_already_switched_to_still_go_back() {
+        let speakers = dev("spk", "Speakers");
+        let phones = dev("hp", "Headphones");
+        let mut f = HeadphoneFollower::default();
+        f.next_main(std::slice::from_ref(&speakers), Some("spk"));
+        let both = [speakers.clone(), phones.clone()];
+        assert_eq!(f.next_main(&both, Some("hp")), None);
+        assert_eq!(
+            f.next_main(std::slice::from_ref(&speakers), None),
+            Some(&speakers)
+        );
+    }
+
+    #[test]
+    fn moving_away_from_the_headphones_yourself_is_left_alone() {
+        let speakers = dev("spk", "Speakers");
+        let phones = dev("hp", "Headphones");
+        let tv = dev("tv", "TV");
+        let mut f = HeadphoneFollower::default();
+        f.next_main(&[speakers.clone(), tv.clone()], Some("spk"));
+        let all = [speakers.clone(), tv.clone(), phones.clone()];
+        f.next_main(&all, Some("spk"));
+        f.next_main(&all, Some("tv"));
+        assert_eq!(f.next_main(&[speakers, tv], Some("tv")), None);
+    }
+
+    #[test]
+    fn only_headphones_are_followed() {
+        let speakers = dev("spk", "Speakers");
+        let mut f = HeadphoneFollower::default();
+        f.next_main(std::slice::from_ref(&speakers), Some("spk"));
+        let monitor = dev("mon", "DELL U2723QE (NVIDIA High Definition Audio)");
+        assert_eq!(f.next_main(&[speakers, monitor], Some("spk")), None);
+    }
+
+    #[test]
+    fn bluetooth_stereo_wins_over_hands_free() {
+        let speakers = dev("spk", "Speakers");
+        let stereo = dev("st", "Headphones (Buds Pro Stereo)");
+        let calls = dev("hf", "Headset (Buds Pro Hands-Free AG Audio)");
+        let mut f = HeadphoneFollower::default();
+        f.next_main(std::slice::from_ref(&speakers), Some("spk"));
+        let all = [speakers, calls, stereo.clone()];
+        assert_eq!(f.next_main(&all, Some("spk")), Some(&stereo));
+    }
 
     #[test]
     fn next_skips_names_for_the_same_device() {

@@ -47,9 +47,12 @@ volume = 100      # the second device's own level; "up mirror" and "down mirror"
 # app = "Discord.exe"
 # device = "Headphones"
 
-# Devices that "output next" steps through.
+# Devices that "output next" steps through. With follow_headphones on,
+# plugging in headphones makes them the main output, and unplugging them
+# goes back to the device before (also a switch in Settings).
 [outputs]
 cycle = ["Headphones", "Speakers"]
+follow_headphones = false
 
 # Updates: Fader checks for a new version a minute after it starts and every
 # 6 hours, and with auto on, installs it by itself. "repo" (owner/name on

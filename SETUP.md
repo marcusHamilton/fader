@@ -126,6 +126,18 @@ On Windows the second device runs a little behind the first: planned at about
 25 ms with drivers that support Windows' low-latency mode, about 35 ms
 otherwise. On Linux the sound server keeps both in step.
 
+## Follow headphones
+
+Turn on **Follow headphones** in Settings (or in the tray menu on Windows).
+Plugging in headphones then makes them the main output, with a popup saying
+so, and unplugging them switches back to the device you had before. If you
+moved to another output yourself in between, Fader leaves that alone. A
+device counts as headphones when its name says so: headphones, a headset,
+earphones, earbuds or AirPods. For Bluetooth headphones that show up twice,
+the stereo one wins over the hands-free one for calls.
+
+In the settings file it's `follow_headphones = true` under `[outputs]`.
+
 ## Sending one app somewhere else
 
 ```toml

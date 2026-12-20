@@ -6,7 +6,7 @@
 use crate::core::config::{Action, AppRule, Target};
 use crate::core::controller::percent;
 use crate::core::controller::{Page, Pick, UiCmd};
-use crate::core::devices::{next_in_cycle, pick_device};
+use crate::core::devices::{next_in_cycle, pick_device, HeadphoneFollower};
 use crate::core::edit::{rule_label, Edit};
 use crate::core::hotkey::Hotkey;
 use crate::core::mixer::{is_shell_app, GroupLevels, Matcher};
@@ -76,6 +76,7 @@ enum Choice {
 struct App {
     settings: SettingsFile,
     levels: GroupLevels,
+    follower: HeadphoneFollower,
     /// Streams already given their group's start level.
     seen: HashSet<u32>,
     /// Streams moved by a route, and where to.
@@ -234,6 +235,7 @@ impl App {
             mirror_level: settings.config.mirror.volume,
             settings,
             levels: GroupLevels::default(),
+            follower: HeadphoneFollower::default(),
             seen: HashSet::new(),
             routed: HashMap::new(),
             front: None,
@@ -301,6 +303,7 @@ impl App {
         self.apply_routes(&list);
         self.routed.retain(|i, _| present.contains(i));
         self.stop_dual_if_unplugged();
+        self.follow_headphones();
         let busy = self
             .win
             .as_ref()

@@ -230,6 +230,7 @@ pub fn settings_view(
     SettingsView {
         output: outputs.main,
         mirror_device: outputs.mirror_device,
+        follow_headphones: config.follow_headphones,
         start_at_login: config.start_at_login,
         startup_title: startup_title.into(),
         popup: config.osd,

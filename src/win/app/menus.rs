@@ -24,6 +24,11 @@ impl App {
             text: "Output device".into(),
             items: self.device_items(&devices),
         });
+        items.push(MenuItem::check(
+            CMD_FOLLOW_HEADPHONES,
+            "Follow headphones",
+            self.settings.config.follow_headphones,
+        ));
         items.push(MenuItem::Separator);
         items.push(MenuItem::action(CMD_EDIT, "Edit settings"));
         items.push(MenuItem::action(CMD_RELOAD, "Reload settings"));
@@ -52,6 +57,10 @@ impl App {
             CMD_STARTUP => {
                 let on = !self.settings.config.start_at_login;
                 self.edit(Edit::SetStartAtLogin(on));
+            }
+            CMD_FOLLOW_HEADPHONES => {
+                let on = !self.settings.config.follow_headphones;
+                self.edit(Edit::SetFollowHeadphones(on));
             }
             CMD_LOG => open_with("explorer.exe", &data_dir().display().to_string()),
             CMD_QUIT => quit(),

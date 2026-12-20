@@ -37,6 +37,28 @@ impl App {
         }
     }
 
+    /// With Follow headphones on, switches to headphones just plugged in, and
+    /// back to the device before when they're unplugged.
+    pub(super) fn follow_headphones(&mut self) {
+        if !self.settings.config.follow_headphones {
+            // Starts fresh when turned on, so it learns what's plugged in first.
+            self.follower = HeadphoneFollower::default();
+            return;
+        }
+        let (sinks, default) = Self::sinks_and_default();
+        let main = self.current_output(default.as_deref());
+        let devices = pulse::devices(&sinks);
+        let Some(next) = self.follower.next_main(&devices, main.as_deref()).cloned() else {
+            return;
+        };
+        log(format!("Follow headphones: switching to {}", next.name));
+        if let Some(name) = self.set_output(&next.id) {
+            if self.settings.config.osd {
+                osd("Output", &name, None);
+            }
+        }
+    }
+
     /// Saves dual output's second device and turns dual output on with it.
     pub(super) fn set_mirror_device(&mut self, name: String) {
         if !self.edit(Edit::SetMirrorDevice(name)) {

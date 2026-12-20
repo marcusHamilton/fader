@@ -57,6 +57,7 @@ pub struct SettingsView {
     pub output: String,
     /// Dual output's second device, if one is chosen.
     pub mirror_device: Option<String>,
+    pub follow_headphones: bool,
     pub start_at_login: bool,
     /// "Start with Windows", or "Start when you log in" on Linux.
     pub startup_title: String,

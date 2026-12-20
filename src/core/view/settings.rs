@@ -26,22 +26,37 @@ pub(super) fn layout_settings(l: &mut Layout, v: &SettingsView, t: &Theme, ui: &
 }
 
 /// Where the sound goes: the main output and dual output's second device,
-/// each opening the list of devices. Returns the card's bottom.
+/// each opening the list of devices, and the Follow headphones switch.
+/// Returns the card's bottom.
 fn sound_card(l: &mut Layout, v: &SettingsView, t: &Theme, ui: &Interaction, y: f32) -> f32 {
     let second = v.mirror_device.as_deref().unwrap_or("Not chosen yet");
     let rows = [
         ("Main output", v.output.as_str(), Hit::Output),
         ("Dual output also plays on", second, Hit::MirrorDevice),
     ];
-    let card = Rect::new(PAD, y, WIDTH - 2.0 * PAD, ROW_H * rows.len() as f32);
+    let card = Rect::new(PAD, y, WIDTH - 2.0 * PAD, ROW_H * (rows.len() + 1) as f32);
     card_box(l, t, card, t.card);
+    let row_at = |i: usize| Rect::new(card.x, card.y + i as f32 * ROW_H, card.w, ROW_H);
     for (i, (title, detail, hit)) in rows.into_iter().enumerate() {
-        let row = Rect::new(card.x, card.y + i as f32 * ROW_H, card.w, ROW_H);
         if i > 0 {
-            divider(l, t, row);
+            divider(l, t, row_at(i));
         }
-        list_row(l, t, ui, row, (title, detail), hit);
+        list_row(l, t, ui, row_at(i), (title, detail), hit);
     }
+    let last = row_at(rows.len());
+    divider(l, t, last);
+    switch_row(
+        l,
+        t,
+        ui,
+        last,
+        (
+            "Follow headphones",
+            "Switch to them when they're plugged in",
+        ),
+        v.follow_headphones,
+        Hit::FollowHeadphonesSwitch,
+    );
     card.bottom()
 }
 

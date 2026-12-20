@@ -214,6 +214,7 @@ fn every_settings_row_works_from_anywhere_on_it() {
     let v = SettingsView {
         output: "Headphones".into(),
         mirror_device: Some("Speakers".into()),
+        follow_headphones: true,
         start_at_login: false,
         startup_title: "Start with Windows".into(),
         popup: true,

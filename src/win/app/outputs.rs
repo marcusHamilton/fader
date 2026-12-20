@@ -88,6 +88,26 @@ impl App {
         }
     }
 
+    /// With Follow headphones on, switches to headphones just plugged in, and
+    /// back to the device before when they're unplugged.
+    pub(super) fn follow_headphones(&mut self) {
+        if !self.settings.config.follow_headphones {
+            // Starts fresh when turned on, so it learns what's plugged in first.
+            self.follower = HeadphoneFollower::default();
+            return;
+        }
+        let devices = self.devices();
+        let main = audio::default_output_id(&self.en);
+        let Some(next) = self.follower.next_main(&devices, main.as_deref()).cloned() else {
+            return;
+        };
+        log(format!("Follow headphones: switching to {}", next.name));
+        if let Some(name) = self.set_output(&next) {
+            self.message("Output", &short(&name));
+            self.refresh_flyout();
+        }
+    }
+
     /// Returns false (and says why) if it couldn't start.
     pub(super) fn start_mirror(&mut self, loud: bool) -> bool {
         self.mirror_waiting = false;

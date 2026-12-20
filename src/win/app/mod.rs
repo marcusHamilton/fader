@@ -4,7 +4,7 @@
 
 use crate::core::config::{Action, Target};
 use crate::core::controller::percent;
-use crate::core::devices::{next_in_cycle, pick_device, DeviceInfo};
+use crate::core::devices::{next_in_cycle, pick_device, DeviceInfo, HeadphoneFollower};
 use crate::core::edit::{rule_label, Edit};
 use crate::core::hotkey::Hotkey;
 use crate::core::mixer::{GroupLevels, Matcher};
@@ -82,6 +82,7 @@ const CMD_STARTUP: u32 = 1003;
 const CMD_LOG: u32 = 1004;
 const CMD_QUIT: u32 = 1005;
 const CMD_OPEN: u32 = 1006;
+const CMD_FOLLOW_HEADPHONES: u32 = 1007;
 const CMD_APP: u32 = 3000;
 const CMD_APP_OTHER: u32 = 3900;
 const CMD_APP_FOCUSED: u32 = 3901;
@@ -95,6 +96,7 @@ struct App {
     settings: SettingsFile,
     en: IMMDeviceEnumerator,
     names: NameCache,
+    follower: HeadphoneFollower,
     seen: HashSet<String>,
     levels: GroupLevels,
     routing: Option<PerAppRouting>,
@@ -356,6 +358,7 @@ impl App {
             settings,
             en,
             names: NameCache::default(),
+            follower: HeadphoneFollower::default(),
             seen: HashSet::new(),
             levels: GroupLevels::default(),
             routing: None,
@@ -522,6 +525,7 @@ impl App {
         self.front_exe(&list);
         self.check_mirror();
         self.route_apps(&list);
+        self.follow_headphones();
     }
 
     /// Apps that just started join their group at its current level.

@@ -33,6 +33,7 @@ pub enum Hit {
     DeleteGroup,
     StartupSwitch,
     PopupSwitch,
+    FollowHeadphonesSwitch,
     OpenFile,
     Export,
     Import,

@@ -20,6 +20,9 @@ pub struct Config {
     pub mirror: MirrorConfig,
     pub routes: Vec<Route>,
     pub outputs: Vec<String>,
+    /// Make headphones the main output when they're plugged in, and go back
+    /// to the device before when they're unplugged.
+    pub follow_headphones: bool,
     pub bindings: Vec<Binding>,
     pub updates: UpdateConfig,
 }
@@ -70,6 +73,7 @@ impl Default for Config {
             },
             routes: Vec::new(),
             outputs: Vec::new(),
+            follow_headphones: false,
             bindings: Vec::new(),
             updates: UpdateConfig {
                 auto: true,
@@ -279,6 +283,8 @@ struct RawRoute {
 struct RawOutputs {
     #[serde(default)]
     cycle: Vec<String>,
+    #[serde(default)]
+    follow_headphones: bool,
 }
 
 impl Config {
@@ -308,6 +314,7 @@ impl Config {
                 volume: raw.mirror.volume,
             },
             routes,
+            follow_headphones: raw.outputs.follow_headphones,
             outputs: raw
                 .outputs
                 .cycle

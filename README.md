@@ -75,6 +75,8 @@ game-and-Discord side without a driver.
   its own level, without naming it.
 - 🔊 **Dual output.** Headphones and speakers at once, each with its own level,
   toggled with one hotkey. Pick the second device right on its card.
+- 🎧 **Follow headphones.** Turn it on, and plugging in headphones makes them
+  the main output; unplugging them goes back to what you had before.
 - 🔀 **Split output.** Send one app to a different device: Discord to the
   headset, the game to the speakers.
 - 🆕 **New apps join their group's level** the moment they start playing.
