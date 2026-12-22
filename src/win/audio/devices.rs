@@ -52,6 +52,18 @@ pub fn outputs(devices: &IMMDeviceEnumerator) -> Result<Vec<(DeviceInfo, IMMDevi
     }
 }
 
+/// Every active output device, without its name: for reading the apps on
+/// each, where the name would be thrown away.
+pub fn output_devices(devices: &IMMDeviceEnumerator) -> Result<Vec<IMMDevice>> {
+    // SAFETY: a live enumerator; indexes stay below the collection's count.
+    unsafe {
+        let collection = devices.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?;
+        (0..collection.GetCount()?)
+            .map(|i| collection.Item(i))
+            .collect()
+    }
+}
+
 /// Every active output device, with the USB device it plays on when
 /// Windows says.
 pub fn outputs_with_usb(devices: &IMMDeviceEnumerator) -> Vec<(DeviceInfo, Option<UsbId>)> {

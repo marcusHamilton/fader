@@ -1,6 +1,6 @@
 //! Each app's sound session: who's playing, and their level and mute.
 
-use super::devices::outputs;
+use super::devices::output_devices;
 use crate::core::mixer::{exe_from_session_id, normalize_exe, SessionInfo};
 use crate::win::util::{log, take_pwstr};
 use std::collections::HashMap;
@@ -150,14 +150,14 @@ pub struct Sessions {
 
 pub fn read_sessions(devices: &IMMDeviceEnumerator, names: &mut NameCache) -> Sessions {
     let mut list = Vec::new();
-    let Ok(outputs) = outputs(devices) else {
+    let Ok(outputs) = output_devices(devices) else {
         return Sessions {
             list,
             complete: false,
         };
     };
     let mut complete = true;
-    for (_, device) in outputs {
+    for device in outputs {
         if let Err(e) = sessions_on(&device, names, &mut list) {
             log(format!("Couldn't read the apps on a device: {e}"));
             complete = false;

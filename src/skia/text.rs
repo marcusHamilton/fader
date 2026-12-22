@@ -1,6 +1,6 @@
 //! One line of text, cut to fit with "…".
 
-use super::fonts::Fonts;
+use super::fonts::{Fonts, Glyph};
 use crate::core::view::{Align, Color, Measure, Rect};
 use tiny_skia::{Pixmap, PixmapPaint, Transform};
 
@@ -31,16 +31,15 @@ pub(super) fn draw_text(scale: f32, pm: &mut Pixmap, fonts: &Fonts, run: TextRun
         Align::Right => r.right() - width,
         Align::Center => r.x + (r.w - width) / 2.0,
     };
-    let font = fonts.font(bold);
     let px = size * scale;
     // A font without horizontal metrics can't be laid out on a line.
-    let Some(metrics) = font.horizontal_line_metrics(px) else {
+    let Some(metrics) = fonts.font(bold).horizontal_line_metrics(px) else {
         return;
     };
     let baseline = r.center_y() * scale + (metrics.ascent + metrics.descent) / 2.0;
     let mut x = left * scale;
     for ch in shown.chars() {
-        x += draw_glyph(pm, font, ch, px, (x, baseline), color);
+        x += draw_glyph(pm, &fonts.glyph(ch, px, bold), (x, baseline), color);
     }
 }
 
@@ -58,22 +57,15 @@ pub(super) fn fit(text: &str, room: f32, width: impl Fn(&str) -> f32) -> String 
 
 /// Draws one character with its origin at `pen` and returns how far the
 /// pen moves on.
-fn draw_glyph(
-    pm: &mut Pixmap,
-    font: &fontdue::Font,
-    ch: char,
-    px: f32,
-    (pen_x, baseline): (f32, f32),
-    color: Color,
-) -> f32 {
-    let (m, coverage) = font.rasterize(ch, px);
+fn draw_glyph(pm: &mut Pixmap, glyph: &Glyph, (pen_x, baseline): (f32, f32), color: Color) -> f32 {
+    let (m, coverage) = (glyph.metrics, &glyph.coverage);
     if m.width == 0 || m.height == 0 {
         return m.advance_width;
     }
-    let Some(mut glyph) = Pixmap::new(m.width as u32, m.height as u32) else {
+    let Some(mut tile) = Pixmap::new(m.width as u32, m.height as u32) else {
         return m.advance_width;
     };
-    for (pixel, cov) in glyph.pixels_mut().iter_mut().zip(&coverage) {
+    for (pixel, cov) in tile.pixels_mut().iter_mut().zip(coverage) {
         let alpha = (u32::from(*cov) * u32::from(color.a) / 255) as u8;
         *pixel = tiny_skia::ColorU8::from_rgba(color.r, color.g, color.b, alpha).premultiply();
     }
@@ -82,7 +74,7 @@ fn draw_glyph(
     pm.draw_pixmap(
         x,
         y,
-        glyph.as_ref(),
+        tile.as_ref(),
         &PixmapPaint::default(),
         Transform::identity(),
         None,

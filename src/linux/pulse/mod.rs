@@ -206,11 +206,9 @@ fn read_in_background(
 
 fn pactl(args: &[&str]) -> Result<String, String> {
     let out = finish(spawn(args)?);
-    // Anything Fader changes is read fresh next time, without waiting for
-    // the sound server's word that it changed.
-    if !matches!(args, ["-f", "json", "list", ..] | ["get-default-sink"]) {
-        cache::forget_all();
-    }
+    // What Fader changes is read fresh next time, without waiting for the
+    // sound server's word that it changed.
+    cache::forget(cache::changed_by(args));
     out
 }
 
@@ -325,11 +323,24 @@ mod cache {
         }
     }
 
-    pub fn forget_all() {
+    /// The kinds of answer a pactl command makes stale: a level change on
+    /// an app leaves the outputs and the default as they were.
+    pub fn changed_by(args: &[&str]) -> &'static [&'static str] {
+        match args {
+            ["-f", "json", "list", ..] | ["get-default-sink"] => &[],
+            ["set-sink-input-volume" | "set-sink-input-mute" | "move-sink-input", ..] => {
+                &["sink-inputs"]
+            }
+            ["set-sink-volume" | "set-sink-mute", ..] => &["sinks"],
+            _ => &["sinks", "sink-inputs", "default"],
+        }
+    }
+
+    /// Drops these kinds of answer, and any that pactl is still giving.
+    pub fn forget(kinds: &[&'static str]) {
         with(|c| {
-            c.answers.clear();
-            // Every kind, so an answer pactl was still giving isn't kept.
-            for k in ["sinks", "sink-inputs", "default"] {
+            for k in kinds {
+                c.answers.remove(k);
                 *c.changes.entry(k).or_default() += 1;
             }
         });
@@ -494,7 +505,7 @@ pub fn set_streams(changes: &[(u32, Option<f32>, Option<bool>)]) {
             log_once(&e);
         }
     }
-    cache::forget_all();
+    cache::forget(&["sink-inputs"]);
 }
 
 pub fn set_sink_level(name: &str, level: f32) -> Result<(), String> {

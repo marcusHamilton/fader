@@ -56,9 +56,11 @@ impl App {
         let groups = &self.settings.config.groups;
         let matcher = Matcher::new(groups);
         for session in list {
-            if !self.seen.insert(session.key.clone()) {
+            // Checked before copying the key: most polls see no new app.
+            if self.seen.contains(&session.key) {
                 continue;
             }
+            self.seen.insert(session.key.clone());
             let Some(start) = self.levels.start_for(groups, &matcher, &session.info) else {
                 continue;
             };

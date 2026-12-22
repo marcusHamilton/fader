@@ -3,6 +3,16 @@
 use super::*;
 
 #[test]
+fn fader_s_own_changes_make_only_what_they_touch_stale() {
+    let k = cache::changed_by;
+    assert!(k(&["-f", "json", "list", "sinks"]).is_empty());
+    assert_eq!(k(&["set-sink-input-volume", "4", "50"]), ["sink-inputs"]);
+    assert_eq!(k(&["set-sink-mute", "spk", "1"]), ["sinks"]);
+    assert_eq!(k(&["set-default-sink", "spk"]).len(), 3);
+    assert_eq!(k(&["load-module", "module-combine-sink"]).len(), 3);
+}
+
+#[test]
 fn change_events_say_which_answers_are_stale() {
     let k = cache::stale_kinds;
     assert_eq!(k("Event 'change' on sink-input #12"), ["sink-inputs"]);
