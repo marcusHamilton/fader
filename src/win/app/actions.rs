@@ -1,6 +1,6 @@
 //! Hotkeys and what each action does to the apps that are playing.
 use super::*;
-use crate::core::view::{group_color, MIRROR_ACCENT};
+use crate::core::view::{group_color, ACCENT, MIRROR_ACCENT};
 
 impl App {
     pub(super) fn register_hotkeys(&mut self) {
@@ -8,10 +8,7 @@ impl App {
         for (i, b) in self.settings.config.bindings.iter().enumerate() {
             let id = i as i32 + 1;
             // Holding a volume key repeats it; toggles fire once per press.
-            let repeats = b
-                .actions
-                .iter()
-                .all(|a| matches!(a, Action::Up(_) | Action::Down(_)));
+            let repeats = b.actions.iter().all(Action::repeats);
             let mut mods = HOT_KEY_MODIFIERS(b.hotkey.mods);
             if !repeats {
                 mods |= MOD_NOREPEAT;
@@ -24,16 +21,13 @@ impl App {
             }
         }
         if !taken.is_empty() {
-            let msg = format!(
-                "Another app already uses {}. Pick other keys in the settings.",
-                taken.join(", ")
-            );
+            let taken = taken.join(", ");
+            let msg = format!("Another app already uses {taken}. Pick other keys in the settings.");
             log(&msg);
             match self.flyout.as_mut().filter(|f| f.visible()) {
                 Some(f) => {
                     f.ctl.error = Some(format!(
-                        "Another app already uses {}. Pick another key.",
-                        taken.join(", ")
+                        "Another app already uses {taken}. Pick another key."
                     ))
                 }
                 None => self.tray.notify("Some hotkeys didn't register", &msg, true),
@@ -147,7 +141,7 @@ impl App {
         let accent = config
             .groups
             .get(c)
-            .map_or(group_color("", 0), |g| group_color(&g.name, c));
+            .map_or(ACCENT, |g| group_color(&g.name, c));
         OsdRow {
             value: level_text(plan.level, plan.mute),
             label: plan.label,
@@ -169,7 +163,7 @@ impl App {
             value: level_text(level, mute),
             level: Some(level),
             muted: mute,
-            accent: group_color("", 0),
+            accent: ACCENT,
         }
     }
 

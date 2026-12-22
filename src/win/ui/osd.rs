@@ -3,7 +3,7 @@
 //! everything, so there it simply isn't seen.
 
 use super::{instance, scale};
-use crate::core::view::{group_color, Color};
+use crate::core::view::{Color, ACCENT};
 use crate::win::gdi::{Canvas, Owned};
 use std::cell::RefCell;
 use windows::core::w;
@@ -43,7 +43,7 @@ impl OsdRow {
             value: value.into(),
             level: None,
             muted: dim,
-            accent: group_color("", 0),
+            accent: ACCENT,
         }
     }
 }

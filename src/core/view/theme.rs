@@ -145,6 +145,9 @@ pub fn group_color(name: &str, index: usize) -> Color {
     Color::hex(PALETTE[index % PALETTE.len()])
 }
 
+/// Fader's own accent, which the first group also takes.
+pub const ACCENT: Color = Color::hex(0x2EC4A0);
+
 pub const DANGER: Color = Color::hex(0xE5484D);
 /// Dual output's own accent, the same blue in both themes.
 pub const MIRROR_ACCENT: Color = Color::hex(0x0EA5E9);

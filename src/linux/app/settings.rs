@@ -14,10 +14,7 @@ impl App {
             Ok(changed) => changed,
             Err(e) => {
                 log(format!("Settings problem, keeping the old ones: {e}"));
-                notify(
-                    "Settings not reloaded",
-                    &e.lines().take(3).collect::<Vec<_>>().join("\n"),
-                );
+                notify("Settings not reloaded", &first_lines(&e));
                 return;
             }
         };
@@ -47,11 +44,7 @@ impl App {
         let added = matches!(e, Edit::AddGroup);
         // The Discord link follows its switch at once, so off and on again
         // quickly still tries again.
-        let discord = match e {
-            Edit::SetDiscord(on) => Some(on),
-            Edit::SetDiscordApp(_) => Some(true),
-            _ => None,
-        };
+        let discord = e.discord_retry();
         let saved = match self.settings.save_edit(e) {
             Ok(s) => s,
             Err(msg) => {

@@ -141,6 +141,18 @@ impl SettingsFile {
 /// Writes `bytes` to `path` so that the file is either the old one or the new
 /// one, never half of each: it goes to a file beside it first, reaches the
 /// disk, then takes the old one's place.
+/// The first three lines of a settings problem, for a popup, with a count
+/// of the rest (which the log has).
+pub fn first_lines(s: &str) -> String {
+    let lines: Vec<&str> = s.lines().take(3).collect();
+    let more = s.lines().count().saturating_sub(3);
+    if more > 0 {
+        format!("{}\n…and {more} more (see the log)", lines.join("\n"))
+    } else {
+        lines.join("\n")
+    }
+}
+
 pub fn write_whole(path: &Path, bytes: impl AsRef<[u8]>) -> std::io::Result<()> {
     use std::io::Write;
     let mut name = path.file_name().unwrap_or_default().to_os_string();

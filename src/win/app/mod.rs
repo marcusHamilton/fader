@@ -10,7 +10,7 @@ use crate::core::headset::FollowHeadphones;
 use crate::core::hotkey::Hotkey;
 use crate::core::mixer::{GroupLevels, Matcher, MirrorLevel};
 use crate::core::screens::{self, apply_action, level_text, Playing};
-use crate::core::settings::SettingsFile;
+use crate::core::settings::{first_lines, SettingsFile};
 use crate::core::update;
 use crate::core::view::{pretty_app, MirrorView, Notice, Screen, Slot};
 use crate::win::audio::{self, foreground_exe, LiveSession, NameCache, PerAppRouting};
@@ -437,16 +437,6 @@ impl App {
             mirror.stop();
         }
         self.tray.remove();
-    }
-}
-
-fn first_lines(s: &str) -> String {
-    let lines: Vec<&str> = s.lines().take(3).collect();
-    let more = s.lines().count().saturating_sub(3);
-    if more > 0 {
-        format!("{}\n…and {more} more (see the log)", lines.join("\n"))
-    } else {
-        lines.join("\n")
     }
 }
 

@@ -83,7 +83,7 @@ impl App {
                 .or_else(|| exe_of(p))
         });
         match exe {
-            Some(f) if !is_shell_app(&f) && f != "fader" => {
+            Some(f) if !is_shell_app(&f) => {
                 self.front = Some(f.clone());
                 Some(f)
             }

@@ -45,7 +45,7 @@ pub(super) fn layout_groups(
 fn new_group_button(l: &mut Layout, t: &Theme, ui: &Interaction, header: Rect) {
     let r = Rect::new(header.right() - 78.0, header.y + 2.0, 78.0, 32.0);
     let hovered = ui.hover == Some(Hit::AddGroup);
-    let accent = group_color("", 0);
+    let accent = ACCENT;
     l.prims.push(Prim::Rect {
         r,
         radius: r.h / 2.0,
@@ -82,7 +82,7 @@ fn empty_card(l: &mut Layout, t: &Theme, ui: &Interaction, y: f32) {
         t,
         (card.x + BADGE_X, card.center_y()),
         Badge::Icon(Icon::Plus),
-        group_color("", 0),
+        ACCENT,
     );
     l.prims.push(Prim::Text {
         r: Rect::new(

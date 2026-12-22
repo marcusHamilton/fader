@@ -53,11 +53,7 @@ impl App {
         let added = matches!(e, Edit::AddGroup);
         // The Discord link follows its switch at once, so off and on again
         // quickly still tries again.
-        let discord = match e {
-            Edit::SetDiscord(on) => Some(on),
-            Edit::SetDiscordApp(_) => Some(true),
-            _ => None,
-        };
+        let discord = e.discord_retry();
         let saved = match self.settings.save_edit(e) {
             Ok(s) => s,
             Err(msg) => {

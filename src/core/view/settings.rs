@@ -169,7 +169,7 @@ fn backup_card(l: &mut Layout, v: &SettingsView, t: &Theme, ui: &Interaction, y:
             color: if msg.error {
                 DANGER
             } else {
-                t.ink(group_color("", 0))
+                t.ink(ACCENT)
             },
             align: Align::Left,
         });
@@ -255,7 +255,7 @@ fn discord_card(
         ui,
         switch_at,
         d.on,
-        group_color("", 0),
+        ACCENT,
         Hit::DiscordSwitch,
     );
     l.hits.push((first, Hit::DiscordSwitch));
@@ -307,7 +307,7 @@ fn app_id_field(
     me: &dyn Measure,
     row: Rect,
 ) {
-    let accent = group_color("", 0);
+    let accent = ACCENT;
     l.prims.push(Prim::Text {
         r: Rect::new(row.x + INSET, row.y, 110.0, row.h),
         text: "Application ID".into(),
@@ -400,7 +400,7 @@ fn switch_row(
         42.0,
         22.0,
     );
-    toggle(l, t, ui, switch_at, on, group_color("", 0), hit);
+    toggle(l, t, ui, switch_at, on, ACCENT, hit);
     l.hits.push((row, hit));
 }
 
@@ -431,7 +431,7 @@ fn outlined_button(l: &mut Layout, t: &Theme, ui: &Interaction, r: Rect, label: 
 /// A tinted pill in the accent colour that fills in on hover.
 fn accent_button(l: &mut Layout, t: &Theme, ui: &Interaction, r: Rect, label: &str, hit: Hit) {
     let hovered = ui.hover == Some(hit);
-    let accent = group_color("", 0);
+    let accent = ACCENT;
     l.prims.push(Prim::Rect {
         r,
         radius: r.h / 2.0,

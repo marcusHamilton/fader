@@ -53,6 +53,18 @@ pub enum Edit {
 }
 
 impl Edit {
+    /// For a change to the Discord switch or Application ID: whether the
+    /// link should try again at once (true) or just stop (false).
+    pub fn discord_retry(&self) -> Option<bool> {
+        match self {
+            Edit::SetDiscord(on) => Some(*on),
+            Edit::SetDiscordApp(_) => Some(true),
+            _ => None,
+        }
+    }
+}
+
+impl Edit {
     /// The group the edit is about, if it's about one.
     fn group(&self) -> Option<usize> {
         match *self {

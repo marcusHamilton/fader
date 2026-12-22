@@ -13,7 +13,7 @@ use crate::core::headset::FollowHeadphones;
 use crate::core::hotkey::Hotkey;
 use crate::core::mixer::{is_shell_app, GroupLevels, Matcher, MirrorLevel};
 use crate::core::screens::{self, apply_action, level_text, OutputNames, Playing};
-use crate::core::settings::SettingsFile;
+use crate::core::settings::{first_lines, SettingsFile};
 use crate::core::update;
 use crate::core::view::{pretty_app, MirrorView, Notice, PickItem, PickerView, Screen, Slot};
 use crate::linux::ipc::{self, Request};
@@ -272,10 +272,7 @@ impl App {
         ));
         if let Some(e) = err {
             log(format!("Settings problem: {e}"));
-            notify(
-                "Fader settings have a problem",
-                &e.lines().take(3).collect::<Vec<_>>().join("\n"),
-            );
+            notify("Fader settings have a problem", &first_lines(&e));
         } else {
             app.sync_startup();
         }
