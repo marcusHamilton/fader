@@ -36,7 +36,7 @@
 </p>
 
 <p align="center">
-  <b>1.2 MB</b> · no driver · no reboot · nothing in the sound path unless dual output is on
+  <b>1.6 MB</b> · no driver · no reboot · nothing in the sound path unless dual output is on
 </p>
 
 ---
@@ -60,7 +60,7 @@ background and stays out of the way. Install it, press **F7** and **F8**, done.
 | Per-app volume on hotkeys | Built in, by group | Route apps to strips, then map keys with the separate Macro Buttons app |
 | Headphones and speakers at once | Yes, one click or hotkey | Yes, A1 + A2 |
 | Mic mixing, EQ, compressor, virtual cables, VBAN | No | Yes |
-| Size | ~1.2 MB | A driver and a mixing engine |
+| Size | ~1.6 MB | A driver and a mixing engine |
 
 If you need the mic side of Voicemeeter, keep it for that; Fader covers the
 game-and-Discord side without a driver.
@@ -155,9 +155,9 @@ your levels simply stay where they were.
 | | |
 | --- | --- |
 | Language | Rust 2021. No async runtime, no GUI framework; 7 direct crates on Windows, 9 on Linux |
-| Size | ~1.2 MB `.exe`, ~530 KB installer, ~3.5 MB Linux binary |
-| Memory | ~8 MB in the background on Linux; the window's memory is handed back when it closes |
-| CPU | Asleep between hotkeys, plus a light check every 1.5 s for newly started apps |
+| Size | ~1.6 MB `.exe`, ~630 KB installer, ~3.9 MB Linux binary |
+| Memory | ~6 MB in the background on Linux; the window's memory is handed back when it closes |
+| CPU | Asleep between hotkeys, plus a light check every 1.5 s for newly started apps. On Linux it asks the sound server again only after the server reports a change, so idle use is about 0.3% of one core, window open or not |
 | Windows audio | WASAPI sessions for per-app levels, loopback capture for dual output, low-latency `IAudioClient3` where the driver allows |
 | Dual-output sync | Self-correcting ring buffer with Hermite resampling and a PI controller, about 25 ms behind the main device, and it only grows the gap after real dropouts |
 | Linux audio | `pactl` against PipeWire or PulseAudio, with timeouts so a stuck sound server never freezes the app |

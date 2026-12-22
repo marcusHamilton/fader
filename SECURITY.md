@@ -9,7 +9,13 @@ commands, so here is exactly what it trusts and why.
   Windows volume mixer or `pactl` does, and on Windows can set an app's output
   device. It never reads or records audio, except that dual output on Windows
   copies what's playing to the second device in memory.
-- **No telemetry.** The only network traffic is the update check.
+- **Headsets.** With Follow headphones on, Fader asks the dongle of a headset
+  it knows (the Arctis Nova 5) whether the headset is on. That one status
+  question is all it sends: nothing that changes the headset's settings. It
+  opens the dongle shared, through Windows' HID driver or Linux's hidraw, and
+  only while the dongle is plugged in.
+- **No telemetry.** The only network traffic is the update check, and the
+  Discord sign-in when you turn on the Discord switch (see below).
 - **Local commands.** On Linux, `fader do …` talks to the running Fader over a
   Unix socket that only your user can open (mode 0600, in your runtime
   directory or, without one, in `~/.local/state/fader`, mode 0700). The log
