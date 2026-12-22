@@ -201,6 +201,33 @@ mod tests {
     use super::*;
     use crate::core::config::Group;
 
+    #[test]
+    fn people_in_discord_join_only_the_group_that_names_them() {
+        let groups = vec![
+            Group {
+                name: "Everything".into(),
+                apps: vec![AppRule::Other, AppRule::Focused],
+                volume: None,
+            },
+            Group {
+                name: "Bot".into(),
+                apps: vec![AppRule::DiscordUser("rythm".into())],
+                volume: Some(30),
+            },
+        ];
+        let m = Matcher::new(&groups);
+        let bot = s(0, "discord:Rythm");
+        let friend = s(0, "discord:sam");
+        assert!(!m.group_matches(0, &bot, Some("discord:Rythm")));
+        assert!(m.group_matches(1, &bot, None));
+        assert!(!m.group_matches(0, &friend, None));
+        assert!(!m.group_matches(1, &friend, None));
+        assert_eq!(m.named_group(&bot), Some(1));
+        assert_eq!(m.named_group(&friend), None);
+        // An app is never mistaken for a person.
+        assert!(m.group_matches(0, &s(1, "rythm"), None));
+    }
+
     fn s(pid: u32, exe: &str) -> SessionInfo {
         SessionInfo {
             pid,

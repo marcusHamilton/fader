@@ -15,6 +15,8 @@ start_at_login = false   # start Fader in the background when you sign in
 #   "@other"    every app not named in another group
 #   "@system"   the system's own sounds (notifications, dings)
 #   "@focused"  the app in the front window, i.e. your game while you play it
+#   "discord:rythm"  someone in your Discord voice channel, such as a music
+#                    bot, by username (needs [discord], see SETUP.md)
 # "volume" is optional: apps in the group start at that level when they open.
 
 # Everything except Discord: games, browser, music and system sounds.
@@ -59,6 +61,12 @@ follow_headphones = false
 # GitHub) is only for forks; leave it out to use the one Fader came from.
 [updates]
 auto = true
+
+# Discord voice channel members in groups: put your own Discord app's
+# Application ID here (SETUP.md walks through making one). Leave it out and
+# Fader never talks to Discord.
+# [discord]
+# client_id = "123456789012345678"
 
 # Hotkeys work while you play. A key can be a combo ("Shift+F8",
 # "Ctrl+Alt+Up"; modifiers are Ctrl, Alt, Shift, Win) or, for F keys, media

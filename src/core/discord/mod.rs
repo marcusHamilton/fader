@@ -15,74 +15,32 @@
 //! open, reads who is in your voice channel every couple of seconds, and
 //! carries out volume changes in order.
 
+mod signin;
+mod wire;
+
+pub use signin::{read_secret, SECRET_FILE, TOKEN_FILE};
+
 use crate::core::config::DiscordConfig;
 use crate::core::mixer::{SessionInfo, DISCORD_PREFIX};
 use crate::core::screens::Playing;
 use crate::core::update::Request;
 use crate::core::view::Notice;
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::io::{self, Read, Write};
+use signin::{
+    load_tokens, now_secs, pkce, save_tokens, token_request, tokens_from, Tokens, SCOPES,
+};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-
-/// The scopes Fader asks for: reading your voice channel and setting
-/// someone's volume in it.
-pub const SCOPES: [&str; 3] = ["rpc", "rpc.voice.read", "rpc.voice.write"];
-const TOKEN_URL: &str = "https://discord.com/api/oauth2/token";
-/// The file the sign-in is kept in, beside the settings.
-pub const TOKEN_FILE: &str = "discord-token";
-/// An optional file holding your app's client secret, for an app that isn't
-/// set up as a public client. Read only by Fader, never written.
-pub const SECRET_FILE: &str = "discord-secret";
+use std::time::{Duration, Instant};
+use wire::{authenticate, connect, CallError, Pipe, Rpc, ANSWER_WAIT};
 
 /// How often the voice channel is read again.
 const POLL: Duration = Duration::from_secs(2);
-/// How long Discord gets to answer anything but the approval prompt.
-const ANSWER_WAIT: Duration = Duration::from_secs(10);
 /// How long you get to answer Discord's approval prompt.
 const APPROVAL_WAIT: Duration = Duration::from_secs(300);
 const FIRST_RETRY: Duration = Duration::from_secs(5);
 const LAST_RETRY: Duration = Duration::from_secs(60);
-/// The biggest message Discord is expected to send.
-const MAX_FRAME: usize = 1 << 20;
-
-// The kinds of message on the connection.
-const OP_HANDSHAKE: u32 = 0;
-const OP_FRAME: u32 = 1;
-const OP_CLOSE: u32 = 2;
-const OP_PING: u32 = 3;
-const OP_PONG: u32 = 4;
-
-/// One message on the connection: its kind, its length and its JSON.
-pub fn encode(op: u32, payload: &Value) -> Vec<u8> {
-    let body = payload.to_string().into_bytes();
-    let mut out = Vec::with_capacity(8 + body.len());
-    out.extend_from_slice(&op.to_le_bytes());
-    out.extend_from_slice(&(body.len() as u32).to_le_bytes());
-    out.extend_from_slice(&body);
-    out
-}
-
-/// Reads one message from the connection.
-pub fn read_frame(r: &mut impl Read) -> io::Result<(u32, Value)> {
-    let mut head = [0u8; 8];
-    r.read_exact(&mut head)?;
-    let op = u32::from_le_bytes([head[0], head[1], head[2], head[3]]);
-    let len = u32::from_le_bytes([head[4], head[5], head[6], head[7]]) as usize;
-    if len > MAX_FRAME {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "Discord sent a message too big to be one",
-        ));
-    }
-    let mut body = vec![0u8; len];
-    r.read_exact(&mut body)?;
-    let value =
-        serde_json::from_slice(&body).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-    Ok((op, value))
-}
 
 /// Someone in your voice channel, with their volume as Discord has it.
 #[derive(Debug, Clone, PartialEq)]
@@ -177,148 +135,6 @@ pub enum Problem {
     Refused(String),
 }
 
-/// Discord's answer to a command that failed.
-#[derive(Debug, Clone, PartialEq)]
-struct DiscordError {
-    code: i64,
-    message: String,
-}
-
-impl DiscordError {
-    fn from(frame: &Value) -> DiscordError {
-        let data = frame.get("data");
-        DiscordError {
-            code: data
-                .and_then(|d| d.get("code"))
-                .and_then(Value::as_i64)
-                .unwrap_or(0),
-            message: data
-                .and_then(|d| d.get("message"))
-                .and_then(Value::as_str)
-                .unwrap_or("unknown error")
-                .to_string(),
-        }
-    }
-}
-
-enum CallError {
-    Discord(DiscordError),
-    Io(io::Error),
-}
-
-impl CallError {
-    /// A failed call as a reason the connection ends.
-    fn lost(self, what: &str) -> Problem {
-        match self {
-            CallError::Discord(e) => Problem::Lost(format!("{what}: {} ({})", e.message, e.code)),
-            CallError::Io(e) => Problem::Lost(format!("{what}: {e}")),
-        }
-    }
-}
-
-impl From<io::Error> for CallError {
-    fn from(e: io::Error) -> Self {
-        CallError::Io(e)
-    }
-}
-
-/// The connection to the Discord app on this computer.
-pub trait Pipe: Read + Write + Send {
-    /// How long a read may wait; `None` waits for ever.
-    fn set_timeout(&mut self, wait: Option<Duration>);
-}
-
-/// Commands and their answers over a pipe that has said hello.
-struct Rpc {
-    pipe: Box<dyn Pipe>,
-    nonce: u64,
-}
-
-impl Rpc {
-    /// Says hello with your app's id, and waits for Discord to be ready.
-    fn handshake(mut pipe: Box<dyn Pipe>, client_id: &str) -> Result<Rpc, Problem> {
-        let lost = |e: io::Error| Problem::Lost(format!("Discord stopped answering: {e}"));
-        pipe.set_timeout(Some(ANSWER_WAIT));
-        pipe.write_all(&encode(
-            OP_HANDSHAKE,
-            &json!({ "v": 1, "client_id": client_id }),
-        ))
-        .map_err(lost)?;
-        let (op, frame) = read_frame(&mut pipe).map_err(lost)?;
-        if op == OP_CLOSE {
-            let why = frame
-                .get("message")
-                .and_then(Value::as_str)
-                .unwrap_or("no reason given");
-            return Err(Problem::Refused(format!(
-                "Discord refused the connection ({why}). Check the Application ID under [discord]."
-            )));
-        }
-        if frame.get("evt").and_then(Value::as_str) != Some("READY") {
-            return Err(Problem::Lost("Discord didn't say it was ready".into()));
-        }
-        Ok(Rpc { pipe, nonce: 0 })
-    }
-
-    /// Sends one command and waits for its answer, replying to pings on the
-    /// way. Events Fader didn't ask for are skipped.
-    fn call(&mut self, cmd: &str, args: Value) -> Result<Value, CallError> {
-        self.nonce += 1;
-        let nonce = self.nonce.to_string();
-        self.pipe.write_all(&encode(
-            OP_FRAME,
-            &json!({ "cmd": cmd, "args": args, "nonce": nonce }),
-        ))?;
-        loop {
-            let (op, frame) = read_frame(&mut self.pipe)?;
-            match op {
-                OP_PING => self.pipe.write_all(&encode(OP_PONG, &frame))?,
-                OP_CLOSE => {
-                    return Err(CallError::Io(io::Error::new(
-                        io::ErrorKind::ConnectionAborted,
-                        "Discord closed the connection",
-                    )))
-                }
-                OP_FRAME if frame.get("nonce").and_then(Value::as_str) == Some(&nonce) => {
-                    if frame.get("evt").and_then(Value::as_str) == Some("ERROR") {
-                        return Err(CallError::Discord(DiscordError::from(&frame)));
-                    }
-                    return Ok(frame.get("data").cloned().unwrap_or(Value::Null));
-                }
-                _ => {}
-            }
-        }
-    }
-}
-
-/// The sign-in Discord gave Fader, as kept in the token file.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Tokens {
-    pub access: String,
-    pub refresh: String,
-    /// Seconds since 1970 when `access` stops working.
-    pub expires_at: u64,
-}
-
-impl Tokens {
-    /// Discord's answer from its token address.
-    pub fn from_answer(body: &[u8], now: u64) -> Result<Tokens, String> {
-        let v: Value = serde_json::from_slice(body)
-            .map_err(|_| "Discord's sign-in answer wasn't readable".to_string())?;
-        let text = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_string);
-        Ok(Tokens {
-            access: text("access_token").ok_or("Discord's answer had no token")?,
-            refresh: text("refresh_token").unwrap_or_default(),
-            expires_at: now + v.get("expires_in").and_then(Value::as_u64).unwrap_or(0),
-        })
-    }
-
-    /// Worn out within the next minute.
-    pub fn expired(&self, now: u64) -> bool {
-        now + 60 >= self.expires_at
-    }
-}
-
 /// What the background thread needs to know, from the settings.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LinkSettings {
@@ -330,155 +146,6 @@ pub struct LinkSettings {
 
 /// One HTTPS request done by the platform: status code and body.
 pub type Http = fn(&Request) -> Result<(u32, Vec<u8>), String>;
-
-/// A code verifier and its challenge for signing in without a client secret
-/// (PKCE, RFC 7636): Discord gets the challenge, and only whoever holds the
-/// verifier can turn the approval into a token.
-pub fn pkce() -> (String, String) {
-    let verifier = base64url(&random_bytes());
-    let challenge = base64url(&sha2_256(verifier.as_bytes()));
-    (verifier, challenge)
-}
-
-fn sha2_256(bytes: &[u8]) -> [u8; 32] {
-    use sha2::Digest;
-    sha2::Sha256::digest(bytes).into()
-}
-
-/// 32 bytes no one can guess: std's hash keys come from the system's
-/// random source, and every RandomState gets new ones.
-fn random_bytes() -> [u8; 32] {
-    use std::hash::{BuildHasher, Hasher};
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or_default();
-    let mut out = [0u8; 32];
-    for (i, chunk) in out.chunks_mut(8).enumerate() {
-        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-        h.write_u128(nanos);
-        h.write_usize(i);
-        chunk.copy_from_slice(&h.finish().to_le_bytes());
-    }
-    out
-}
-
-/// Base64 for addresses (RFC 4648 §5), without `=` padding.
-pub fn base64url(bytes: &[u8]) -> String {
-    const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let n = chunk
-            .iter()
-            .enumerate()
-            .fold(0u32, |n, (i, b)| n | (*b as u32) << (16 - 8 * i));
-        for i in 0..=chunk.len() {
-            out.push(ABC[(n >> (18 - 6 * i) & 63) as usize] as char);
-        }
-    }
-    out
-}
-
-/// A form body (`a=1&b=two%20words`).
-pub fn form(fields: &[(&str, &str)]) -> String {
-    fields
-        .iter()
-        .map(|(k, v)| format!("{}={}", url_escape(k), url_escape(v)))
-        .collect::<Vec<_>>()
-        .join("&")
-}
-
-fn url_escape(s: &str) -> String {
-    let mut out = String::new();
-    for b in s.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
-                out.push(b as char)
-            }
-            _ => out.push_str(&format!("%{b:02X}")),
-        }
-    }
-    out
-}
-
-/// The request that trades an approval or an old sign-in for a token.
-/// `grant` holds the grant's own fields.
-pub fn token_request(
-    settings: &LinkSettings,
-    secret: Option<&str>,
-    grant: &[(&str, &str)],
-) -> Request {
-    let mut fields = vec![("client_id", settings.client_id.as_str())];
-    fields.extend_from_slice(grant);
-    if let Some(secret) = secret {
-        fields.push(("client_secret", secret));
-    }
-    Request {
-        url: TOKEN_URL.into(),
-        headers: vec![
-            ("Accept".into(), "application/json".into()),
-            ("User-Agent".into(), "Fader".into()),
-        ],
-        form: Some(form(&fields)),
-    }
-}
-
-/// Turns a token answer into a sign-in, or says in plain words why not.
-fn tokens_from(answer: Result<(u32, Vec<u8>), String>) -> Result<Tokens, String> {
-    let (status, body) = answer?;
-    if status == 200 {
-        return Tokens::from_answer(&body, now_secs());
-    }
-    let v: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
-    let error = v.get("error").and_then(Value::as_str).unwrap_or("");
-    let detail = v
-        .get("error_description")
-        .and_then(Value::as_str)
-        .unwrap_or(error);
-    Err(match error {
-        "invalid_client" => "Discord wants a client secret. Turn on Public Client in your app's OAuth2 page in the Developer Portal.".into(),
-        _ if detail.contains("redirect") => "Discord didn't accept the redirect. Add http://localhost under Redirects in your app's OAuth2 page.".into(),
-        _ => format!("Discord didn't accept the sign-in ({status}: {detail})."),
-    })
-}
-
-fn now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or_default()
-}
-
-/// Reads your app's client secret, if you put one in `discord-secret`.
-pub fn read_secret(dir: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(dir.join(SECRET_FILE)).ok()?;
-    let s = text.trim_start_matches('\u{feff}').trim();
-    let ok = !s.is_empty() && s.len() <= 128 && s.chars().all(|c| c.is_ascii_graphic());
-    ok.then(|| s.to_string())
-}
-
-fn load_tokens(dir: &Path) -> Option<Tokens> {
-    serde_json::from_slice(&std::fs::read(dir.join(TOKEN_FILE)).ok()?).ok()
-}
-
-/// Keeps the sign-in where only you can read it.
-fn save_tokens(dir: &Path, tokens: &Tokens) -> io::Result<()> {
-    let text = serde_json::to_vec(tokens).map_err(io::Error::other)?;
-    write_private(&dir.join(TOKEN_FILE), &text)
-}
-
-fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let temp = path.with_extension("new");
-    let mut options = std::fs::OpenOptions::new();
-    options.create(true).truncate(true).write(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options.open(&temp)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    drop(file);
-    std::fs::rename(&temp, path)
-}
 
 /// Where the link to Discord stands, for the Settings page and the log.
 #[derive(Debug, Clone, PartialEq)]
@@ -908,196 +575,13 @@ impl Worker {
     }
 }
 
-/// Signs in on the connection. Returns your own user id.
-fn authenticate(rpc: &mut Rpc, access: &str) -> Result<String, CallError> {
-    let data = rpc.call("AUTHENTICATE", json!({ "access_token": access }))?;
-    Ok(data
-        .pointer("/user/id")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string())
-}
-
-/// The connection to the Discord app: its named pipe on Windows.
-#[cfg(windows)]
-pub fn connect() -> io::Result<Box<dyn Pipe>> {
-    struct Named(std::fs::File);
-    impl Read for Named {
-        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-            self.0.read(buf)
-        }
-    }
-    impl Write for Named {
-        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-            self.0.write(buf)
-        }
-        fn flush(&mut self) -> io::Result<()> {
-            self.0.flush()
-        }
-    }
-    // A pipe file has no read timeout; Discord answers or closes it.
-    impl Pipe for Named {
-        fn set_timeout(&mut self, _: Option<Duration>) {}
-    }
-    for n in 0..10 {
-        let opened = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(format!(r"\\?\pipe\discord-ipc-{n}"));
-        if let Ok(file) = opened {
-            return Ok(Box::new(Named(file)));
-        }
-    }
-    Err(io::ErrorKind::NotFound.into())
-}
-
-/// The connection to the Discord app: its socket on Linux, including the
-/// Flatpak and Snap versions.
-#[cfg(unix)]
-pub fn connect() -> io::Result<Box<dyn Pipe>> {
-    use std::os::unix::net::UnixStream;
-    for path in socket_paths() {
-        if let Ok(stream) = UnixStream::connect(&path) {
-            return Ok(Box::new(stream));
-        }
-    }
-    Err(io::ErrorKind::NotFound.into())
-}
-
-#[cfg(unix)]
-impl Pipe for std::os::unix::net::UnixStream {
-    fn set_timeout(&mut self, wait: Option<Duration>) {
-        let _ = self.set_read_timeout(wait);
-    }
-}
-
-/// Where Discord's socket can be, most likely first.
-#[cfg(unix)]
-fn socket_paths() -> Vec<PathBuf> {
-    let bases: Vec<PathBuf> = ["XDG_RUNTIME_DIR", "TMPDIR", "TMP", "TEMP"]
-        .iter()
-        .filter_map(std::env::var_os)
-        .map(PathBuf::from)
-        .chain([PathBuf::from("/tmp")])
-        .collect();
-    let mut paths = Vec::new();
-    for base in &bases {
-        for sub in [
-            "",
-            "app/com.discordapp.Discord",
-            "snap.discord",
-            ".flatpak/com.discordapp.Discord/xdg-run",
-        ] {
-            for n in 0..10 {
-                paths.push(base.join(sub).join(format!("discord-ipc-{n}")));
-            }
-        }
-    }
-    paths
-}
-
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    use super::wire::{encode, read_frame, OP_FRAME, OP_HANDSHAKE};
     use super::*;
-
-    #[test]
-    fn frames_round_trip() {
-        let bytes = encode(OP_FRAME, &json!({"cmd": "X", "nonce": "1"}));
-        assert_eq!(&bytes[..4], &1u32.to_le_bytes());
-        let (op, v) = read_frame(&mut bytes.as_slice()).unwrap_or((9, Value::Null));
-        assert_eq!(op, OP_FRAME);
-        assert_eq!(v["cmd"], "X");
-    }
-
-    #[test]
-    fn a_huge_frame_is_refused() {
-        let mut bytes = 1u32.to_le_bytes().to_vec();
-        bytes.extend_from_slice(&(u32::MAX).to_le_bytes());
-        assert!(read_frame(&mut bytes.as_slice()).is_err());
-    }
-
-    #[test]
-    fn base64url_matches_the_rfc() {
-        assert_eq!(base64url(b""), "");
-        assert_eq!(base64url(b"f"), "Zg");
-        assert_eq!(base64url(b"fo"), "Zm8");
-        assert_eq!(base64url(b"foo"), "Zm9v");
-        assert_eq!(base64url(b"foob"), "Zm9vYg");
-        assert_eq!(base64url(&[0xfb, 0xff]), "-_8");
-    }
-
-    #[test]
-    fn pkce_challenge_is_the_rfc_example() {
-        // RFC 7636, appendix B.
-        let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
-        assert_eq!(
-            base64url(&sha2_256(verifier.as_bytes())),
-            "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
-        );
-        let (v1, c1) = pkce();
-        let (v2, _) = pkce();
-        assert_eq!(v1.len(), 43);
-        assert_ne!(v1, v2);
-        assert_eq!(c1, base64url(&sha2_256(v1.as_bytes())));
-    }
-
-    #[test]
-    fn forms_are_escaped() {
-        assert_eq!(
-            form(&[("a", "1 2"), ("redirect_uri", "http://localhost")]),
-            "a=1%202&redirect_uri=http%3A%2F%2Flocalhost"
-        );
-    }
-
-    fn settings() -> LinkSettings {
-        LinkSettings {
-            client_id: "123".into(),
-            redirect: "http://localhost".into(),
-            dir: PathBuf::new(),
-        }
-    }
-
-    #[test]
-    fn the_token_request_carries_the_secret_only_when_there_is_one() {
-        let r = token_request(&settings(), None, &[("grant_type", "refresh_token")]);
-        assert_eq!(r.url, TOKEN_URL);
-        assert_eq!(
-            r.form.as_deref(),
-            Some("client_id=123&grant_type=refresh_token")
-        );
-        let r = token_request(&settings(), Some("s"), &[]);
-        assert_eq!(r.form.as_deref(), Some("client_id=123&client_secret=s"));
-    }
-
-    #[test]
-    fn token_answers_read_and_explain() {
-        let t = Tokens::from_answer(
-            br#"{"access_token":"a","refresh_token":"r","expires_in":604800}"#,
-            1000,
-        );
-        assert_eq!(
-            t,
-            Ok(Tokens {
-                access: "a".into(),
-                refresh: "r".into(),
-                expires_at: 605_800
-            })
-        );
-        let tokens = Tokens {
-            access: "a".into(),
-            refresh: "r".into(),
-            expires_at: 1000,
-        };
-        assert!(tokens.expired(950));
-        assert!(!tokens.expired(900));
-        let refused = tokens_from(Ok((401, br#"{"error":"invalid_client"}"#.to_vec())));
-        assert!(refused.is_err_and(|e| e.contains("Public Client")));
-        let bad = tokens_from(Ok((
-            400,
-            br#"{"error":"invalid_request","error_description":"Invalid \"redirect_uri\" in request."}"#.to_vec(),
-        )));
-        assert!(bad.is_err_and(|e| e.contains("http://localhost")));
-    }
+    #[cfg(unix)]
+    use std::io::Write;
 
     #[test]
     fn voice_channel_members_leave_you_out() {
@@ -1127,110 +611,6 @@ mod tests {
         assert_eq!(volume_from_level(2.0), 100);
         assert_eq!(level_from_volume(200.0), 1.0);
         assert_eq!(level_from_volume(25.0), 0.25);
-    }
-
-    /// A pretend Discord: answers a script of frames, and records what
-    /// Fader sent.
-    struct Script {
-        answers: io::Cursor<Vec<u8>>,
-        sent: Arc<Mutex<Vec<u8>>>,
-    }
-    impl Read for Script {
-        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-            self.answers.read(buf)
-        }
-    }
-    impl Write for Script {
-        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-            self.sent.lock().map(|mut s| s.extend_from_slice(buf)).ok();
-            Ok(buf.len())
-        }
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-    impl Pipe for Script {
-        fn set_timeout(&mut self, _: Option<Duration>) {}
-    }
-
-    fn script(frames: &[(u32, Value)]) -> (Box<dyn Pipe>, Arc<Mutex<Vec<u8>>>) {
-        let bytes: Vec<u8> = frames.iter().flat_map(|(op, v)| encode(*op, v)).collect();
-        let sent = Arc::new(Mutex::new(Vec::new()));
-        let pipe = Script {
-            answers: io::Cursor::new(bytes),
-            sent: sent.clone(),
-        };
-        (Box::new(pipe), sent)
-    }
-
-    fn sent_frames(sent: &Arc<Mutex<Vec<u8>>>) -> Vec<(u32, Value)> {
-        let bytes = sent.lock().map(|s| s.clone()).unwrap_or_default();
-        let mut r = bytes.as_slice();
-        let mut out = Vec::new();
-        while let Ok(f) = read_frame(&mut r) {
-            out.push(f);
-        }
-        out
-    }
-
-    #[test]
-    fn a_call_answers_pings_and_skips_other_events() {
-        let (pipe, sent) = script(&[
-            (OP_FRAME, json!({"evt": "READY", "cmd": "DISPATCH"})),
-            (OP_PING, json!({"x": 1})),
-            (
-                OP_FRAME,
-                json!({"evt": "VOICE_STATE_UPDATE", "nonce": null}),
-            ),
-            (
-                OP_FRAME,
-                json!({"cmd": "GET_SELECTED_VOICE_CHANNEL", "nonce": "1", "data": {"id": "9"}}),
-            ),
-        ]);
-        let Ok(mut rpc) = Rpc::handshake(pipe, "123") else {
-            panic!("handshake failed")
-        };
-        let got = rpc.call("GET_SELECTED_VOICE_CHANNEL", json!({}));
-        assert!(matches!(got, Ok(v) if v["id"] == "9"));
-        let frames = sent_frames(&sent);
-        assert_eq!(
-            frames[0],
-            (OP_HANDSHAKE, json!({"v": 1, "client_id": "123"}))
-        );
-        assert_eq!(frames[1].1["cmd"], "GET_SELECTED_VOICE_CHANNEL");
-        assert_eq!(frames[2], (OP_PONG, json!({"x": 1})));
-    }
-
-    #[test]
-    fn a_wrong_app_id_is_refused_not_retried() {
-        let (pipe, _) = script(&[(
-            OP_CLOSE,
-            json!({"code": 4000, "message": "Invalid Client ID"}),
-        )]);
-        assert!(matches!(
-            Rpc::handshake(pipe, "1"),
-            Err(Problem::Refused(m)) if m.contains("Invalid Client ID")
-        ));
-    }
-
-    #[test]
-    fn errors_come_back_with_discords_words() {
-        let (pipe, _) = script(&[
-            (OP_FRAME, json!({"evt": "READY"})),
-            (
-                OP_FRAME,
-                json!({"evt": "ERROR", "nonce": "1", "data": {"code": 4006, "message": "Not authenticated"}}),
-            ),
-        ]);
-        let Ok(mut rpc) = Rpc::handshake(pipe, "1") else {
-            panic!("handshake failed")
-        };
-        match rpc.call("SET_USER_VOICE_SETTINGS", json!({})) {
-            Err(CallError::Discord(e)) => {
-                assert_eq!((e.code, e.message.as_str()), (4006, "Not authenticated"))
-            }
-            _ => panic!("expected Discord's error"),
-        }
     }
 
     /// The whole link against a pretend Discord on a real socket: the
@@ -1347,31 +727,6 @@ mod tests {
         drop(link);
         let _ = std::fs::remove_file(dir.join(TOKEN_FILE));
         let _ = std::fs::remove_file(dir.join("ipc"));
-        let _ = std::fs::remove_dir(&dir);
-    }
-
-    #[test]
-    fn the_secret_file_is_read_and_checked() {
-        let dir = std::env::temp_dir().join(format!("fader-discord-test-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&dir);
-        assert_eq!(read_secret(&dir), None);
-        let _ = std::fs::write(dir.join(SECRET_FILE), "\u{feff} abc123 \n");
-        assert_eq!(read_secret(&dir).as_deref(), Some("abc123"));
-        let tokens = Tokens {
-            access: "a".into(),
-            refresh: "r".into(),
-            expires_at: 5,
-        };
-        assert!(save_tokens(&dir, &tokens).is_ok());
-        assert_eq!(load_tokens(&dir), Some(tokens));
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(dir.join(TOKEN_FILE)).map(|m| m.permissions().mode());
-            assert_eq!(mode.map(|m| m & 0o777).ok(), Some(0o600));
-        }
-        let _ = std::fs::remove_file(dir.join(SECRET_FILE));
-        let _ = std::fs::remove_file(dir.join(TOKEN_FILE));
         let _ = std::fs::remove_dir(&dir);
     }
 }

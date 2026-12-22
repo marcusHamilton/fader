@@ -46,6 +46,16 @@ Only needed while the repository is private. It lives in its own file
 only to `api.github.com`, and should be a fine-grained token with
 **Contents: Read-only** on this one repository.
 
+## Discord
+
+Off unless `[discord]` names your own Discord app. Then Fader talks to the
+Discord app on this computer over its local connection (a named pipe on
+Windows, a socket on Linux) and asks only to read your voice channel and set
+per-user volumes. Signing in uses PKCE, so no client secret is needed; the
+token Discord gives back is sent only to `discord.com` and kept in
+`discord-token` beside the settings, readable only by you, never in
+`fader.toml`. An optional `discord-secret` file is only read, never written.
+
 ## Reporting a problem
 
 Please report security problems privately rather than in a public issue:

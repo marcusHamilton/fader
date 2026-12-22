@@ -459,6 +459,38 @@ mod tests {
         Config::parse(DEFAULT_CONFIG).unwrap()
     }
 
+    #[test]
+    fn discord_members_save_and_are_offered() {
+        let mut c = cfg();
+        c.discord.client_id = "42".into();
+        let g = c.apply(Edit::AddGroup).unwrap().unwrap();
+        c.apply(Edit::AddApp(g, AppRule::for_exe("discord:Rythm")))
+            .unwrap();
+        let back = Config::parse(&c.to_toml()).unwrap();
+        same(&c, &back);
+        assert_eq!(back.discord.client_id, "42");
+        assert_eq!(
+            rule_label(&AppRule::DiscordUser("rythm".into())),
+            "Rythm (Discord)"
+        );
+        let playing = [
+            SessionInfo {
+                pid: 0,
+                exe: "discord:Rythm".into(),
+                system: false,
+            },
+            SessionInfo {
+                pid: 0,
+                exe: "discord:sam".into(),
+                system: false,
+            },
+        ];
+        assert_eq!(
+            c.apps_to_offer(g, &playing),
+            vec!["discord:sam".to_string()]
+        );
+    }
+
     fn same(a: &Config, b: &Config) {
         assert_eq!(a.groups, b.groups);
         assert_eq!(a.mirror, b.mirror);

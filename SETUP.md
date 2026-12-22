@@ -150,6 +150,43 @@ calls.
 
 In the settings file it's `follow_headphones = true` under `[outputs]`.
 
+## A Discord music bot as its own group
+
+Fader can turn one person in your Discord voice channel up and down, such as
+the music bot, without touching your friends. It sets the same per-user
+volume as right-clicking them in Discord. Discord only lets your own
+registered app do this, so the setup takes a few minutes, once:
+
+1. Open the [Discord Developer Portal](https://discord.com/developers/applications)
+   and make a new application (call it Fader), or use one you have. Copy its
+   **Application ID** from General Information.
+2. On its **OAuth2** page, add `http://localhost` under Redirects, turn on
+   **Public Client**, and save. Public Client lets Fader sign in without a
+   client secret.
+3. In Fader's settings file, add:
+   ```toml
+   [discord]
+   client_id = "your Application ID"
+   ```
+   and reload the settings.
+4. With Discord open, Discord asks you to let Fader in. Approve it. Settings
+   in Fader's window then shows **Discord: Connected**.
+5. Join a voice channel with the bot, open a group (or make a "Music bot"
+   one), click **Add app**, and pick the bot. It's listed under **Playing
+   now**, beside your apps. Give the group its own keys.
+
+The bot's level in Fader is its volume in Discord, where 100% is Discord's
+normal. It is set in your Discord only, like right-clicking the bot yourself,
+so nobody else hears a change. In the settings file a person is
+`"discord:<username>"`, as in `apps = ["discord:rythm"]`.
+
+If Discord says Fader isn't allowed, Discord may only let apps it has approved
+use this. Adding your own account under **App Testers** in the Developer
+Portal usually gets past it. If your app can't be a public client, put its
+client secret alone in a file named `discord-secret` next to the settings
+file; Fader only reads it. The sign-in is kept in `discord-token` there, only
+readable by you; delete it to sign in again.
+
 ## Sending one app somewhere else
 
 ```toml

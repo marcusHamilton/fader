@@ -684,6 +684,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn discord_members_and_the_discord_section() {
+        let c = Config::parse(
+            "[[group]]\nname = \"Music bot\"\napps = [\"discord: Rythm \"]\n\n[discord]\nclient_id = \"1234567890\"\n",
+        );
+        let Ok(c) = c else { panic!("{c:?}") };
+        assert_eq!(c.groups[0].apps, vec![AppRule::DiscordUser("rythm".into())]);
+        assert!(c.discord.enabled());
+        assert_eq!(c.discord.redirect, DISCORD_REDIRECT);
+        assert!(!Config::default().discord.enabled());
+        let wrong = Config::parse("[discord]\nclient_id = \"abc.secret\"\n");
+        assert!(wrong.is_err_and(|e| e.to_string().contains("Application ID")));
+        let empty = Config::parse("[[group]]\nname = \"A\"\napps = [\"discord:\"]\n");
+        assert!(empty.is_err_and(|e| e.to_string().contains("no Discord name")));
+        let twice = Config::parse(
+            "[[group]]\nname = \"A\"\napps = [\"discord:dj\"]\n[[group]]\nname = \"B\"\napps = [\"Discord:DJ\"]\n",
+        );
+        assert!(twice.is_err_and(|e| e.to_string().contains("discord:dj")));
+        assert_eq!(
+            AppRule::for_exe("discord:DJ Bot"),
+            AppRule::DiscordUser("dj bot".into())
+        );
+        assert_eq!(AppRule::for_exe("spotify"), AppRule::Exe("spotify".into()));
+    }
+
+    #[test]
     fn an_empty_file_gives_the_default_settings() {
         assert_eq!(Config::parse("").unwrap(), Config::default());
     }
