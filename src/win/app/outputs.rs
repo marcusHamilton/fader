@@ -191,12 +191,22 @@ impl App {
     }
 
     pub(super) fn set_output(&mut self, dev: &DeviceInfo) -> Option<String> {
+        let devs = self.devices();
+        let old_id = audio::default_output_id(&self.en);
+        let old_main = devs.iter().find(|d| Some(&d.id) == old_id.as_ref());
+        let mirror = &self.settings.config.mirror;
+        let swap = mirror_after_switch(&devs, (&mirror.from, &mirror.to), old_main, dev);
         if let Err(e) = audio::set_default_output(&dev.id) {
             log(format!("Couldn't switch output to {}: {e}", dev.name));
             self.message("Output", "Couldn't switch");
             return None;
         }
         log(format!("Default output is now {}", dev.name));
+        if let Some(name) = swap {
+            // The old main output becomes dual output's second device.
+            log(format!("Dual output now also plays on {name}"));
+            self.edit(Edit::SetMirrorDevice(name));
+        }
         // A copy of "the default device" has to follow it to the new one.
         if self.mirror.is_some()
             && self

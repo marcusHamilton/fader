@@ -6,7 +6,9 @@
 use crate::core::config::{Action, AppRule, Target};
 use crate::core::controller::percent;
 use crate::core::controller::{Page, Pick, UiCmd};
-use crate::core::devices::{next_in_cycle, pick_device, HeadphoneFollower};
+use crate::core::devices::{
+    mirror_after_switch, next_in_cycle, pick_device, DeviceInfo, HeadphoneFollower,
+};
 use crate::core::edit::{rule_label, Edit};
 use crate::core::hotkey::Hotkey;
 use crate::core::mixer::{is_shell_app, GroupLevels, Matcher};

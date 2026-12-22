@@ -28,6 +28,26 @@ pub fn pick_device<'a>(
         .or_else(|| devices.iter().find(|d| d.name.to_lowercase().contains(&w)))
 }
 
+/// Dual output's second device after the main output moves from `old_main`
+/// to `new_main`. When the main output lands on the device dual output was
+/// copying to, dual output takes the old main instead, so it never copies
+/// sound onto the device that's already playing it. Any other move leaves
+/// the choice alone, as does dual output that copies from a set device
+/// rather than from the main output. `None` means no change.
+pub fn mirror_after_switch(
+    devices: &[DeviceInfo],
+    (from, to): (&str, &str),
+    old_main: Option<&DeviceInfo>,
+    new_main: &DeviceInfo,
+) -> Option<String> {
+    if !from.trim().eq_ignore_ascii_case("default") {
+        return None;
+    }
+    let old = old_main.filter(|o| o.id != new_main.id)?;
+    let target = pick_device(devices, to, None)?;
+    (target.id == new_main.id).then(|| old.name.clone())
+}
+
 /// The next device in a cycle list after the current default, wrapping round.
 pub fn next_in_cycle<'a>(
     devices: &'a [DeviceInfo],
@@ -151,6 +171,38 @@ pub fn communications_follow(main: Option<&str>, calls: Option<&str>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dual_output_swaps_only_when_the_main_lands_on_it() {
+        let devs = vec![dev("1", "Speakers"), dev("2", "Headphones"), dev("3", "TV")];
+        let ends = ("default", "Headphones");
+        // Main goes onto the second device: they swap.
+        assert_eq!(
+            mirror_after_switch(&devs, ends, Some(&devs[0]), &devs[1]),
+            Some("Speakers".to_string())
+        );
+        // Main goes somewhere else: the choice stays.
+        assert_eq!(
+            mirror_after_switch(&devs, ends, Some(&devs[0]), &devs[2]),
+            None
+        );
+        // Nothing to swap with.
+        assert_eq!(mirror_after_switch(&devs, ends, None, &devs[1]), None);
+        assert_eq!(
+            mirror_after_switch(&devs, ends, Some(&devs[1]), &devs[1]),
+            None
+        );
+        // Copying from a set device isn't about the main output.
+        assert_eq!(
+            mirror_after_switch(&devs, ("Speakers", "Headphones"), Some(&devs[0]), &devs[1]),
+            None
+        );
+        // Short names in the settings still match.
+        assert_eq!(
+            mirror_after_switch(&devs, ("Default", "headph"), Some(&devs[0]), &devs[1]),
+            Some("Speakers".to_string())
+        );
+    }
 
     #[test]
     fn calls_move_with_the_main_output_unless_set_apart() {

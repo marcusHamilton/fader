@@ -123,6 +123,11 @@ to = "Speakers"    # part of the second device's name
 volume = 100       # its own level
 ```
 
+If you switch the main output to the device dual output was copying to (by
+the output pill, the next-output hotkey or Follow headphones), the two swap:
+dual output then plays on the device you were listening on before, and the
+settings file says so. Switching to any other device leaves your choice alone.
+
 Turn it on or off from the window or with Ctrl+Alt+D. `fader --devices` lists
 the names. On Windows, `fader --check-mirror` opens both devices the way dual
 output does and says if anything's wrong, without playing a sound.

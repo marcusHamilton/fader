@@ -158,19 +158,31 @@ impl App {
     pub(super) fn set_output(&mut self, name: &str) -> Option<String> {
         let (sinks, default) = Self::sinks_and_default();
         let target = sinks.iter().find(|s| s.name == name)?.clone();
+        // With dual output on, the real main output is the one it copies from.
+        let old_main = match &self.dual {
+            Some(d) => Some(d.from.name.clone()),
+            None => default.clone(),
+        };
+        let devs = pulse::devices(&sinks);
+        let mirror = &self.settings.config.mirror;
+        let swap = mirror_after_switch(
+            &devs,
+            (&mirror.from, &mirror.to),
+            devs.iter().find(|d| Some(&d.id) == old_main.as_ref()),
+            &DeviceInfo {
+                id: target.name.clone(),
+                name: target.description.clone(),
+            },
+        );
+        if let Some(second) = swap {
+            // The old main output becomes dual output's second device.
+            log(format!("Dual output now also plays on {second}"));
+            self.edit(Edit::SetMirrorDevice(second));
+        }
         if self.dual.is_some() {
-            // Dual output plays to the new device and the second one.
-            if self
-                .settings
-                .config
-                .mirror
-                .to
-                .eq_ignore_ascii_case(&target.description)
-                || self.dual.as_ref().is_some_and(|d| d.to.name == target.name)
-            {
-                self.stop_dual();
-            } else {
-                self.stop_dual();
+            self.stop_dual();
+            if self.dual_target_isnt(&target) {
+                // Dual output plays to the new device and the second one.
                 let _ = pulse::set_default_sink(&target.name);
                 self.start_dual(true);
                 return Some(target.description);
@@ -185,6 +197,18 @@ impl App {
         }
         log(format!("Output is now {}", target.description));
         Some(target.description)
+    }
+
+    /// Whether dual output's second device, as saved, is another device
+    /// than `main`, so dual output can go on playing to both.
+    fn dual_target_isnt(&self, main: &Sink) -> bool {
+        let (sinks, _) = Self::sinks_and_default();
+        pick_device(
+            &pulse::devices(&sinks),
+            &self.settings.config.mirror.to,
+            None,
+        )
+        .is_some_and(|d| d.id != main.name)
     }
 
     pub(super) fn next_output(&mut self) -> Option<String> {
