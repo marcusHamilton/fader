@@ -5,6 +5,8 @@ use super::*;
 const CHIP_H: f32 = 30.0;
 const CHIP_GAP: f32 = 8.0;
 const KEY_ROW_H: f32 = 44.0;
+/// From the bottom of one section to the next one's label.
+const SECTION_GAP: f32 = 20.0;
 
 pub(super) fn layout_group(
     l: &mut Layout,
@@ -17,14 +19,14 @@ pub(super) fn layout_group(
     delete_button(l, g, t, ui, header);
     let accent = group_color(&g.name, g.index);
     let y = header.bottom() + 8.0;
-    let y = section_label(l, t, y, "NAME");
-    let y = name_field(l, g, t, ui, me, y, accent) + 16.0;
-    let y = section_label(l, t, y, "APPS");
-    let y = apps_card(l, g, t, ui, me, y, accent) + 16.0;
-    let y = section_label(l, t, y, "HOTKEYS");
+    let y = section_label(l, t, y, "Name");
+    let y = name_field(l, g, t, ui, me, y, accent) + SECTION_GAP;
+    let y = section_label(l, t, y, "Apps");
+    let y = apps_card(l, g, t, ui, me, y, accent) + SECTION_GAP;
+    let y = section_label(l, t, y, "Hotkeys");
     let y = hotkeys_card(l, g, t, ui, me, y, accent);
-    let y = section_label(l, t, y, "START LEVEL");
-    let y = start_level_card(l, g, t, ui, y, accent) + 10.0;
+    let y = section_label(l, t, y, "Start level");
+    let y = start_level_card(l, g, t, ui, y, accent) + 12.0;
     let y = match &g.error {
         Some(e) => note_line(l, y, e, DANGER) + 4.0,
         None => y,
@@ -61,7 +63,7 @@ fn delete_button(l: &mut Layout, g: &GroupEditView, t: &Theme, ui: &Interaction,
     l.prims.push(Prim::Text {
         r: Rect::new(r.x + 30.0, r.y, r.w - 34.0, r.h),
         text: "Delete group".into(),
-        size: 12.5,
+        size: BODY,
         bold: true,
         color: ON_ACCENT,
         align: Align::Left,
@@ -84,25 +86,38 @@ fn name_field(
     let hovered = ui.hover == Some(Hit::NameField);
     l.prims.push(Prim::Rect {
         r: field,
-        radius: 8.0,
-        fill: if hovered && !editing {
-            t.card_hover
-        } else {
-            t.card
-        },
-        stroke: Some(if editing { accent } else { t.border }),
+        radius: R_CTRL,
+        fill: t.card,
+        stroke: Some(if editing { t.strong(accent) } else { t.border }),
     });
+    if hovered && !editing {
+        hover_fill(l, t, field, R_CTRL);
+    }
+    if editing {
+        // A firmer line along the bottom shows where typing goes.
+        l.prims.push(Prim::Rect {
+            r: Rect::new(
+                field.x + R_CTRL,
+                field.bottom() - 2.0,
+                field.w - 2.0 * R_CTRL,
+                2.0,
+            ),
+            radius: 1.0,
+            fill: t.strong(accent),
+            stroke: None,
+        });
+    }
     let text_x = field.x + 14.0;
     l.prims.push(Prim::Text {
         r: Rect::new(text_x, field.y, field.w - 28.0, field.h),
         text: g.name.clone(),
-        size: 13.5,
+        size: BODY,
         bold: false,
         color: t.text,
         align: Align::Left,
     });
     if editing {
-        let caret_x = (text_x + me.width(&g.name, 13.5, false) + 1.0).min(field.right() - 14.0);
+        let caret_x = (text_x + me.width(&g.name, BODY, false) + 1.0).min(field.right() - 14.0);
         l.prims.push(Prim::Caret {
             x: caret_x,
             y: field.y + 11.0,
@@ -146,9 +161,9 @@ fn apps_card(
     let mut widths: Vec<f32> = g
         .apps
         .iter()
-        .map(|app| me.width(app, 12.5, false) + 46.0)
+        .map(|app| me.width(app, BODY, false) + 46.0)
         .collect();
-    widths.push(me.width("Add app", 12.5, true) + 44.0);
+    widths.push(me.width("Add app", BODY, true) + 44.0);
     let chips = flow_chips(&widths, left, right, y + 12.0);
     let last_bottom = chips.last().map_or(y + 12.0, |c| c.bottom());
     let card = Rect::new(PAD, y, WIDTH - 2.0 * PAD, last_bottom + 12.0 - y);
@@ -174,13 +189,13 @@ fn app_chip(
     l.prims.push(Prim::Rect {
         r,
         radius: CHIP_H / 2.0,
-        fill: accent.with_alpha(if t.dark { 55 } else { 30 }),
+        fill: t.tint(accent, false),
         stroke: None,
     });
     l.prims.push(Prim::Text {
         r: Rect::new(r.x + 14.0, r.y, r.w - 40.0, r.h),
         text: app.into(),
-        size: 12.5,
+        size: BODY,
         bold: false,
         color: t.text,
         align: Align::Left,
@@ -193,7 +208,7 @@ fn app_chip(
             cx: remove.x + 12.0,
             cy: remove.center_y(),
             radius: 10.0,
-            fill: t.border,
+            fill: t.hover,
             stroke: None,
         });
     }
@@ -209,29 +224,33 @@ fn app_chip(
 
 fn add_app_chip(l: &mut Layout, t: &Theme, ui: &Interaction, r: Rect, accent: Color) {
     let hovered = ui.hover == Some(Hit::AddApp);
+    let ink = t.ink(accent);
     l.prims.push(Prim::Rect {
         r,
         radius: CHIP_H / 2.0,
-        fill: if hovered { t.card_hover } else { t.card },
+        fill: t.card,
         stroke: Some(if hovered {
-            accent
+            ink
         } else {
             t.text2.with_alpha(120)
         }),
     });
+    if hovered {
+        hover_fill(l, t, r, CHIP_H / 2.0);
+    }
     l.prims.push(Prim::Icon {
         icon: Icon::Plus,
         cx: r.x + 17.0,
         cy: r.center_y(),
         size: 11.0,
-        color: accent,
+        color: ink,
     });
     l.prims.push(Prim::Text {
         r: Rect::new(r.x + 28.0, r.y, r.w - 32.0, r.h),
         text: "Add app".into(),
-        size: 12.5,
+        size: BODY,
         bold: true,
-        color: accent,
+        color: ink,
         align: Align::Left,
     });
     l.hits.push((r, Hit::AddApp));
@@ -273,7 +292,7 @@ fn hotkeys_card(
     } else {
         "Click a key, then press the new one. F keys work alone."
     };
-    note_line(l, card.bottom() + 6.0, tip, t.text2) + 12.0
+    note_line(l, card.bottom() + 6.0, tip, t.text2) + SECTION_GAP - 6.0
 }
 
 /// One hotkey row: what the key does and the key, or "Press keys…".
@@ -292,37 +311,47 @@ fn key_row(l: &mut Layout, t: &Theme, ui: &Interaction, me: &dyn Measure, row: R
         accent,
     } = *k;
     l.prims.push(Prim::Text {
-        r: Rect::new(row.x + 16.0, row.y, 120.0, row.h),
+        r: Rect::new(row.x + INSET, row.y, 120.0, row.h),
         text: kind.label().into(),
-        size: 13.0,
+        size: BODY,
         bold: false,
         color: t.text,
         align: Align::Left,
     });
     let (label, color) = match (recording, key) {
-        (true, _) => ("Press keys…", accent),
+        (true, _) => ("Press keys…", t.ink(accent)),
         (false, Some(key)) => (key, t.text),
         (false, None) => ("Not set", t.text2),
     };
-    let width = (me.width(label, 12.5, true) + 28.0).max(84.0);
-    let chip = Rect::new(row.right() - 14.0 - width, row.y + 8.0, width, row.h - 16.0);
+    let width = (me.width(label, BODY, true) + 28.0).max(84.0);
+    let chip = Rect::new(
+        row.right() - INSET - width,
+        row.y + 8.0,
+        width,
+        row.h - 16.0,
+    );
     let hit = Hit::KeyChip(kind);
     l.prims.push(Prim::Rect {
         r: chip,
-        radius: 7.0,
+        radius: R_CTRL,
         fill: if recording {
-            accent.with_alpha(if t.dark { 50 } else { 28 })
-        } else if ui.hover == Some(hit) {
-            t.card_hover
+            t.tint(accent, false)
         } else {
-            t.bg
+            t.control
         },
-        stroke: Some(if recording { accent } else { t.border }),
+        stroke: Some(if recording {
+            t.strong(accent)
+        } else {
+            t.border
+        }),
     });
+    if ui.hover == Some(hit) && !recording {
+        hover_fill(l, t, chip, R_CTRL);
+    }
     l.prims.push(Prim::Text {
         r: chip,
         text: label.into(),
-        size: 12.5,
+        size: BODY,
         bold: true,
         color,
         align: Align::Center,
@@ -348,14 +377,14 @@ fn start_level_card(
     );
     card_box(l, t, card, t.card);
     l.prims.push(Prim::Text {
-        r: Rect::new(card.x + 16.0, card.y + 6.0, card.w - 90.0, 40.0),
+        r: Rect::new(card.x + INSET, card.y + 6.0, card.w - 90.0, 40.0),
         text: "Set this level when an app opens".into(),
-        size: 13.0,
+        size: BODY,
         bold: false,
         color: t.text,
         align: Align::Left,
     });
-    let switch_at = Rect::new(card.right() - 58.0, card.y + 15.0, 42.0, 22.0);
+    let switch_at = Rect::new(card.right() - INSET - 42.0, card.y + 15.0, 42.0, 22.0);
     toggle(
         l,
         t,
@@ -366,15 +395,14 @@ fn start_level_card(
         Hit::StartSwitch,
     );
     if let Some(level) = g.start {
-        l.prims.push(Prim::Text {
-            r: Rect::new(card.right() - 66.0, card.y + 50.0, 50.0, 30.0),
-            text: pct(level),
-            size: 13.0,
-            bold: true,
-            color: t.text,
-            align: Align::Right,
-        });
-        let track = Rect::new(card.x + 18.0, card.y + 63.0, card.w - 18.0 - 82.0, 4.0);
+        let track_x = card.x + INSET + 2.0;
+        let track = Rect::new(
+            track_x,
+            card.y + 63.0,
+            card.right() - INSET - LEVEL_W - track_x,
+            4.0,
+        );
+        level_text(l, t, card.right() - INSET, track, level, false);
         let state = SliderState {
             slot: Slot::Start,
             level,
@@ -391,7 +419,7 @@ fn note_line(l: &mut Layout, y: f32, text: &str, color: Color) -> f32 {
     l.prims.push(Prim::Text {
         r: Rect::new(PAD + 4.0, y, WIDTH - 2.0 * PAD - 8.0, 20.0),
         text: text.into(),
-        size: if color == DANGER { 12.0 } else { 11.5 },
+        size: SMALL,
         bold: false,
         color,
         align: Align::Left,

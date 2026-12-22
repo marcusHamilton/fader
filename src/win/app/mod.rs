@@ -739,12 +739,7 @@ impl App {
     }
 
     fn message(&self, label: &str, value: &str) {
-        self.osd(vec![OsdRow {
-            label: label.into(),
-            value: value.into(),
-            level: None,
-            muted: false,
-        }]);
+        self.osd(vec![OsdRow::message(label, value, false)]);
     }
 
     fn osd(&self, rows: Vec<OsdRow>) {

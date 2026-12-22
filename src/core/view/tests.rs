@@ -229,8 +229,9 @@ fn every_settings_row_works_from_anywhere_on_it() {
             action: Some("Check now".into()),
             error: false,
         },
-        discord: Some(Notice {
+        discord: Some(DiscordView {
             text: "Connected".into(),
+            connected: true,
             error: false,
         }),
     };

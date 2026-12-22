@@ -67,7 +67,14 @@ pub struct SettingsView {
     pub message: Option<Notice>,
     pub updates: UpdatesView,
     /// Where the link to Discord stands, once `[discord]` is set up.
-    pub discord: Option<Notice>,
+    pub discord: Option<DiscordView>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct DiscordView {
+    pub text: String,
+    pub connected: bool,
+    pub error: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]

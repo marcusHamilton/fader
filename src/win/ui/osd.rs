@@ -3,12 +3,16 @@
 //! everything, so there it simply isn't seen.
 
 use super::{instance, scale};
+use crate::core::view::{group_color, Color};
 use crate::win::gdi::{Canvas, Owned};
 use std::cell::RefCell;
 use windows::core::w;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{
+    DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+};
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, InvalidateRect, MonitorFromWindow, DT_LEFT, DT_RIGHT, FW_SEMIBOLD,
+    GetMonitorInfoW, InvalidateRect, MonitorFromWindow, DT_LEFT, DT_RIGHT, FW_NORMAL, FW_SEMIBOLD,
     MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -27,6 +31,8 @@ pub struct OsdRow {
     /// 0.0–1.0 for a bar, or None for a plain message.
     pub level: Option<f32>,
     pub muted: bool,
+    /// The bar's colour: the group's own, as in the window.
+    pub accent: Color,
 }
 
 impl OsdRow {
@@ -37,8 +43,14 @@ impl OsdRow {
             value: value.into(),
             level: None,
             muted: dim,
+            accent: group_color("", 0),
         }
     }
+}
+
+/// A colour as GDI wants it: 0x00BBGGRR.
+fn gdi(c: Color) -> u32 {
+    (c.b as u32) << 16 | (c.g as u32) << 8 | c.r as u32
 }
 
 const MAX_ROWS: usize = 4;
@@ -46,13 +58,13 @@ const HIDE_TIMER: usize = 77;
 const SHOWN_MS: u32 = 1400;
 const OPACITY: u8 = 235;
 
-// Colours are 0x00BBGGRR, as GDI wants them.
-const BACKGROUND: u32 = 0x00_20_1C_1C;
-const TEXT: u32 = 0x00_F0_F0_F0;
-const TEXT_MUTED: u32 = 0x00_80_80_80;
-const TRACK: u32 = 0x00_48_44_44;
-const FILL: u32 = 0x00_A8_C8_3D; // teal
-const FILL_MUTED: u32 = 0x00_70_70_70;
+// Colours are 0x00BBGGRR, as GDI wants them. The popup is always dark, the
+// same dark as the window's.
+const BACKGROUND: u32 = 0x00_1E_1C_1C;
+const TEXT: u32 = 0x00_F7_F5_F5;
+const TEXT_MUTED: u32 = 0x00_AD_A8_A8;
+const TRACK: u32 = 0x00_50_4A_4A;
+const FILL_MUTED: u32 = 0x00_73_6E_6E;
 
 thread_local! {
     /// What the popup shows, read when Windows asks it to paint.
@@ -96,9 +108,18 @@ impl Osd {
             )
         }
         .ok()?;
-        // SAFETY: `hwnd` is the layered window just created.
+        // SAFETY: `hwnd` is the layered window just created, and `round`
+        // is a live value of exactly the size passed.
         unsafe {
             let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), OPACITY, LWA_ALPHA);
+            // Rounded corners like the window's, on Windows 11.
+            let round = DWMWCP_ROUND;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                (&raw const round).cast(),
+                std::mem::size_of_val(&round) as u32,
+            );
         }
         Some(Osd { hwnd })
     }
@@ -182,8 +203,10 @@ unsafe extern "system" fn osd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
 fn paint(canvas: &Canvas, rows: &[OsdRow]) {
     let bounds = canvas.bounds();
     canvas.fill(&bounds, &Owned::brush(BACKGROUND));
-    let font = Owned::font(scale(17), FW_SEMIBOLD);
-    let _font = canvas.select(&font);
+    let fonts = (
+        Owned::font(scale(17), FW_NORMAL),
+        Owned::font(scale(17), FW_SEMIBOLD),
+    );
     let pad = scale(16);
     for (i, row) in rows.iter().enumerate() {
         let top = scale(8) + i as i32 * scale(46);
@@ -193,36 +216,52 @@ fn paint(canvas: &Canvas, rows: &[OsdRow]) {
             right: bounds.right - pad,
             bottom: top + scale(26),
         };
-        paint_row(canvas, row, line);
+        paint_row(canvas, row, line, &fonts);
     }
 }
 
-/// A row's label and value on one line, with its level bar under them.
-fn paint_row(canvas: &Canvas, row: &OsdRow, line: RECT) {
+/// A row's label and, in bold, its value on one line, with its level bar
+/// under them. `fonts` are the regular and bold faces.
+fn paint_row(canvas: &Canvas, row: &OsdRow, line: RECT, (regular, bold): &(Owned, Owned)) {
     let color = if row.muted { TEXT_MUTED } else { TEXT };
-    canvas.text(&row.label, line, color, DT_LEFT);
-    canvas.text(&row.value, line, color, DT_RIGHT);
+    {
+        let _font = canvas.select(regular);
+        canvas.text(&row.label, line, color, DT_LEFT);
+    }
+    {
+        let _font = canvas.select(bold);
+        canvas.text(&row.value, line, color, DT_RIGHT);
+    }
     let Some(level) = row.level else {
         return;
     };
     let y = line.bottom + scale(4);
     let track = RECT {
         top: y,
-        bottom: y + scale(6),
+        bottom: y + scale(6) + 1,
+        right: line.right + 1,
         ..line
     };
-    canvas.fill(&track, &Owned::brush(TRACK));
-    let filled = ((track.right - track.left) as f32 * level.clamp(0.0, 1.0)) as i32;
+    let pen = Owned::no_pen();
+    let _pen = canvas.select(&pen);
+    let track_brush = Owned::brush(TRACK);
+    {
+        let _brush = canvas.select(&track_brush);
+        canvas.round_rect(&track, scale(6));
+    }
+    let filled = ((line.right - line.left) as f32 * level.clamp(0.0, 1.0)) as i32;
     if filled <= 0 {
         return;
     }
-    let brush = Owned::brush(if row.muted { FILL_MUTED } else { FILL });
-    let pen = Owned::no_pen();
-    let _pen = canvas.select(&pen);
+    let fill = if row.muted {
+        FILL_MUTED
+    } else {
+        gdi(row.accent)
+    };
+    let brush = Owned::brush(fill);
     let _brush = canvas.select(&brush);
     let bar = RECT {
         right: track.left + filled + 1,
-        bottom: track.bottom + 1,
         ..track
     };
     canvas.round_rect(&bar, scale(6));

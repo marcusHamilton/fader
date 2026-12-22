@@ -13,7 +13,7 @@ pub(super) fn layout_picker(l: &mut Layout, v: &PickerView, t: &Theme, ui: &Inte
         l.prims.push(Prim::Text {
             r: card,
             text: v.empty.clone(),
-            size: 12.5,
+            size: BODY,
             bold: false,
             color: t.text2,
             align: Align::Center,
@@ -30,35 +30,30 @@ pub(super) fn layout_picker(l: &mut Layout, v: &PickerView, t: &Theme, ui: &Inte
 fn pick_row(l: &mut Layout, t: &Theme, ui: &Interaction, row: Rect, item: &PickItem, i: usize) {
     let hit = Hit::Pick(i);
     if ui.hover == Some(hit) {
-        l.prims.push(Prim::Rect {
-            r: row.grow(-4.0, -3.0),
-            radius: 8.0,
-            fill: t.card_hover,
-            stroke: None,
-        });
+        hover_fill(l, t, row.grow(-4.0, -3.0), R_CTRL);
     }
     if i > 0 {
         divider(l, t, row);
     }
     let text_w = row.w - 60.0;
     let label_area = if item.detail.is_empty() {
-        Rect::new(row.x + 16.0, row.y, text_w, row.h)
+        Rect::new(row.x + INSET, row.y, text_w, row.h)
     } else {
-        Rect::new(row.x + 16.0, row.y + 8.0, text_w, 20.0)
+        Rect::new(row.x + INSET, row.y + 8.0, text_w, 20.0)
     };
     l.prims.push(Prim::Text {
         r: label_area,
         text: item.label.clone(),
-        size: 13.5,
+        size: BODY,
         bold: item.selected,
         color: t.text,
         align: Align::Left,
     });
     if !item.detail.is_empty() {
         l.prims.push(Prim::Text {
-            r: Rect::new(row.x + 16.0, row.y + 27.0, text_w, 17.0),
+            r: Rect::new(row.x + INSET, row.y + 27.0, text_w, 17.0),
             text: item.detail.clone(),
-            size: 11.5,
+            size: SMALL,
             bold: false,
             color: t.text2,
             align: Align::Left,
@@ -69,7 +64,7 @@ fn pick_row(l: &mut Layout, t: &Theme, ui: &Interaction, row: Rect, item: &PickI
             cx: row.right() - 24.0,
             cy: row.center_y(),
             radius: 5.0,
-            fill: group_color("", 0),
+            fill: t.strong(group_color("", 0)),
             stroke: None,
         });
     }

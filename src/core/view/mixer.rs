@@ -2,9 +2,6 @@
 
 use super::*;
 
-/// Dual output's own accent, the same blue in both themes.
-const MIRROR_ACCENT: Color = Color::hex(0x0EA5E9);
-
 pub(super) fn layout_mixer(
     l: &mut Layout,
     view: &MixerView,
@@ -16,7 +13,7 @@ pub(super) fn layout_mixer(
     l.prims.push(Prim::Text {
         r: Rect::new(header.x + 4.0, header.y, 120.0, header.h),
         text: "Fader".into(),
-        size: 15.0,
+        size: TITLE,
         bold: true,
         color: t.text,
         align: Align::Left,
@@ -37,6 +34,9 @@ pub(super) fn layout_mixer(
         slider_card(l, t, ui, card, &c);
         y += CARD_H + GAP;
     }
+    if view.groups.is_empty() {
+        y = no_groups_card(l, t, ui, y) + GAP;
+    }
     let y = if view.mirror.on {
         mirror_on_card(l, &view.mirror, t, ui, me, y)
     } else {
@@ -54,20 +54,19 @@ fn output_button(
     me: &dyn Measure,
     header: Rect,
 ) {
-    let width = (me.width(output, 12.5, false) + 60.0).clamp(110.0, 220.0);
+    let width = (me.width(output, BODY, false) + 60.0).clamp(110.0, 220.0);
     let r = Rect::new(header.right() - width, header.y + 2.0, width, 32.0);
     l.prims.push(Prim::Rect {
         r,
-        radius: 16.0,
-        fill: if ui.hover == Some(Hit::Output) {
-            t.card_hover
-        } else {
-            t.card
-        },
+        radius: r.h / 2.0,
+        fill: t.card,
         stroke: Some(t.border),
     });
+    if ui.hover == Some(Hit::Output) {
+        hover_fill(l, t, r, r.h / 2.0);
+    }
     l.prims.push(Prim::Icon {
-        icon: Icon::Headphones,
+        icon: device_icon(output),
         cx: r.x + 18.0,
         cy: r.center_y(),
         size: 14.0,
@@ -76,7 +75,7 @@ fn output_button(
     l.prims.push(Prim::Text {
         r: Rect::new(r.x + 32.0, r.y, r.w - 56.0, r.h),
         text: output.into(),
-        size: 12.5,
+        size: BODY,
         bold: false,
         color: t.text,
         align: Align::Left,
@@ -100,7 +99,7 @@ fn mirror_on_card(
     me: &dyn Measure,
     y: f32,
 ) -> f32 {
-    let card = Rect::new(PAD, y, WIDTH - 2.0 * PAD, CARD_H + 10.0);
+    let card = Rect::new(PAD, y, WIDTH - 2.0 * PAD, CARD_H + 4.0);
     let c = SliderCard {
         slot: Slot::Mirror,
         accent: MIRROR_ACCENT,
@@ -111,8 +110,8 @@ fn mirror_on_card(
         badge: Badge::Icon(Icon::Speakers),
     };
     slider_card(l, t, ui, card, &c);
-    mirror_device_line(l, m, t, ui, me, (card.x + 56.0, card.y + 30.0));
-    let switch_at = Rect::new(card.right() - 58.0, card.y + 16.0, 42.0, 22.0);
+    mirror_device_line(l, m, t, ui, me, (card.x + TEXT_X, card.y + 33.0));
+    let switch_at = Rect::new(card.right() - INSET - 42.0, card.y + 19.0, 42.0, 22.0);
     switch(l, t, ui, switch_at, true, MIRROR_ACCENT);
     card.bottom()
 }
@@ -126,29 +125,32 @@ fn mirror_off_card(
     me: &dyn Measure,
     y: f32,
 ) -> f32 {
-    let card = Rect::new(PAD, y, WIDTH - 2.0 * PAD, 64.0);
+    let card = Rect::new(PAD, y, WIDTH - 2.0 * PAD, 68.0);
     let hovered = ui.hover == Some(Hit::MirrorSwitch);
     card_box(l, t, card, if hovered { t.card_hover } else { t.card });
     l.hits.push((card, Hit::MirrorSwitch));
-    let tint = MIRROR_ACCENT.with_alpha(if t.dark { 70 } else { 40 });
     badge(
         l,
-        card.x + 30.0,
-        card.center_y(),
+        t,
+        (card.x + BADGE_X, card.center_y()),
         Badge::Icon(Icon::Speakers),
-        tint,
         MIRROR_ACCENT,
     );
     l.prims.push(Prim::Text {
-        r: Rect::new(card.x + 56.0, card.y + 12.0, 200.0, 20.0),
+        r: Rect::new(card.x + TEXT_X, card.y + 12.0, 200.0, 20.0),
         text: "Dual output".into(),
-        size: 14.0,
+        size: STRONG,
         bold: true,
         color: t.text,
         align: Align::Left,
     });
-    mirror_device_line(l, m, t, ui, me, (card.x + 56.0, card.y + 32.0));
-    let switch_at = Rect::new(card.right() - 58.0, card.center_y() - 11.0, 42.0, 22.0);
+    mirror_device_line(l, m, t, ui, me, (card.x + TEXT_X, card.y + 35.0));
+    let switch_at = Rect::new(
+        card.right() - INSET - 42.0,
+        card.center_y() - 11.0,
+        42.0,
+        22.0,
+    );
     switch(l, t, ui, switch_at, false, MIRROR_ACCENT);
     card.bottom()
 }
@@ -176,34 +178,69 @@ fn mirror_device_line(
     });
     let label = m.device.as_deref().unwrap_or("choose a device");
     let label_w = me.width(label, SIZE, false).min(150.0);
-    let chip = Rect::new(x + lead_w + 4.0, y - 2.0, label_w + 30.0, 22.0);
+    let chip = Rect::new(x + lead_w + 6.0, y - 3.0, label_w + 32.0, 24.0);
     let hovered = ui.hover == Some(Hit::MirrorDevice);
+    // In dual output's colour while it's on; plain while it's off.
+    let (fill, ink) = if m.on {
+        (t.tint(MIRROR_ACCENT, hovered), t.ink(MIRROR_ACCENT))
+    } else {
+        (t.control, t.text)
+    };
     l.prims.push(Prim::Rect {
         r: chip,
-        radius: 11.0,
-        fill: if hovered {
-            MIRROR_ACCENT.with_alpha(if t.dark { 70 } else { 40 })
-        } else {
-            MIRROR_ACCENT.with_alpha(if t.dark { 40 } else { 22 })
-        },
+        radius: chip.h / 2.0,
+        fill,
         stroke: None,
     });
+    if hovered && !m.on {
+        hover_fill(l, t, chip, chip.h / 2.0);
+    }
     l.prims.push(Prim::Text {
-        r: Rect::new(chip.x + 10.0, chip.y, label_w + 2.0, chip.h),
+        r: Rect::new(chip.x + 11.0, chip.y, label_w + 2.0, chip.h),
         text: label.into(),
         size: SIZE,
         bold: false,
-        color: t.text,
+        color: ink,
         align: Align::Left,
     });
     l.prims.push(Prim::Icon {
         icon: Icon::Chevron,
-        cx: chip.right() - 11.0,
+        cx: chip.right() - 12.0,
         cy: chip.center_y(),
         size: 8.0,
-        color: t.text2,
+        color: ink,
     });
     l.hits.push((chip, Hit::MirrorDevice));
+}
+
+/// What shows where groups would be, before there are any.
+fn no_groups_card(l: &mut Layout, t: &Theme, ui: &Interaction, y: f32) -> f32 {
+    let card = Rect::new(PAD, y, WIDTH - 2.0 * PAD, 68.0);
+    let hovered = ui.hover == Some(Hit::EditGroups);
+    card_box(l, t, card, if hovered { t.card_hover } else { t.card });
+    l.hits.push((card, Hit::EditGroups));
+    title_and_detail(
+        l,
+        t,
+        card,
+        card.w - 2.0 * INSET,
+        ("No groups yet", "Make one in Edit groups"),
+        t.text2,
+    );
+    card.bottom()
+}
+
+/// The icon for an output: headphones for anything worn, else a speaker.
+fn device_icon(name: &str) -> Icon {
+    let n = name.to_lowercase();
+    let worn = ["head", "ear", "buds", "airpods"]
+        .iter()
+        .any(|w| n.contains(w));
+    if worn {
+        Icon::Headphones
+    } else {
+        Icon::Speakers
+    }
 }
 
 /// Into the group editor, and the settings page.

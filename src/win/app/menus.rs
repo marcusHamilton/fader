@@ -11,6 +11,10 @@ impl App {
         let mut items = vec![MenuItem::action(CMD_OPEN, "Open Fader")];
         items.extend(self.group_level_notes());
         items.push(MenuItem::Separator);
+        items.push(MenuItem::Sub {
+            text: "Output device".into(),
+            items: self.device_items(&devices),
+        });
         items.push(MenuItem::check(
             CMD_MIRROR,
             format!("Dual output to {}", self.mirror_target_name()),
@@ -20,17 +24,13 @@ impl App {
             text: "Dual output also plays on".into(),
             items: self.mirror_device_items(&mirror_devices),
         });
-        items.push(MenuItem::Sub {
-            text: "Output device".into(),
-            items: self.device_items(&devices),
-        });
         items.push(MenuItem::check(
             CMD_FOLLOW_HEADPHONES,
             "Follow headphones",
             self.settings.config.follow_headphones,
         ));
         items.push(MenuItem::Separator);
-        items.push(MenuItem::action(CMD_EDIT, "Edit settings"));
+        items.push(MenuItem::action(CMD_EDIT, "Open settings file"));
         items.push(MenuItem::action(CMD_RELOAD, "Reload settings"));
         items.push(MenuItem::check(
             CMD_STARTUP,
@@ -40,7 +40,8 @@ impl App {
         items.push(MenuItem::action(CMD_LOG, "Open log folder"));
         items.push(MenuItem::Separator);
         items.push(MenuItem::action(CMD_QUIT, "Quit"));
-        let chosen = ui::show_menu(self.hwnd, &items);
+        // "Open Fader" is the default, in bold, as a double-click does it.
+        let chosen = ui::show_menu(self.hwnd, &items, Some(CMD_OPEN));
         if let Some(device) = picked(chosen, CMD_MIRROR_DEVICE, &mirror_devices) {
             self.set_mirror_device(device.name);
         } else {
@@ -126,7 +127,7 @@ impl App {
         let playing = self.playing_apps_not_in(g);
         let items = self.add_app_items(g, &playing);
         let owner = self.dialog_owner();
-        match ui::show_menu(owner, &items) {
+        match ui::show_menu(owner, &items, None) {
             CMD_APP_OTHER => Some(AppRule::Other),
             CMD_APP_FOCUSED => Some(AppRule::Focused),
             CMD_APP_SYSTEM => Some(AppRule::System),

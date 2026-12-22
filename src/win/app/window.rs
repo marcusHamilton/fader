@@ -314,7 +314,7 @@ impl App {
     fn output_menu(&mut self) {
         let devices = self.devices();
         let items = self.device_items(&devices);
-        let chosen = ui::show_menu(self.dialog_owner(), &items);
+        let chosen = ui::show_menu(self.dialog_owner(), &items, None);
         if let Some(device) = picked(chosen, CMD_DEVICE, &devices) {
             self.set_output(&device);
         }
@@ -324,7 +324,7 @@ impl App {
     fn mirror_device_menu(&mut self) {
         let devices = self.mirror_device_choices();
         let items = self.mirror_device_items(&devices);
-        let chosen = ui::show_menu(self.dialog_owner(), &items);
+        let chosen = ui::show_menu(self.dialog_owner(), &items, None);
         if let Some(device) = picked(chosen, CMD_MIRROR_DEVICE, &devices) {
             self.set_mirror_device(device.name);
         }

@@ -9,8 +9,8 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, PostMessageW, SetForegroundWindow,
-    TrackPopupMenu, HICON, HMENU, MENU_ITEM_FLAGS, MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR,
-    MF_STRING, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_NULL,
+    SetMenuDefaultItem, TrackPopupMenu, HICON, HMENU, MENU_ITEM_FLAGS, MF_CHECKED, MF_GRAYED,
+    MF_POPUP, MF_SEPARATOR, MF_STRING, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_NULL,
 };
 
 /// The message the tray icon sends to Fader's window on clicks.
@@ -126,13 +126,20 @@ impl MenuItem {
     }
 }
 
-/// Shows the menu at the mouse and returns the chosen id, or 0.
-pub fn show_menu(hwnd: HWND, items: &[MenuItem]) -> u32 {
+/// Shows the menu at the mouse and returns the chosen id, or 0. `default`
+/// is the item shown in bold, the one a double-click would do.
+pub fn show_menu(hwnd: HWND, items: &[MenuItem], default: Option<u32>) -> u32 {
     // SAFETY: plain call that returns a new menu handle, destroyed below.
     let Ok(menu) = (unsafe { CreatePopupMenu() }) else {
         return 0;
     };
     append_items(menu, items);
+    if let Some(id) = default {
+        // SAFETY: `menu` is the live menu made above; `id` is one of its items.
+        unsafe {
+            let _ = SetMenuDefaultItem(menu, id, 0);
+        }
+    }
     let mut pt = POINT::default();
     // SAFETY: `pt` is writable; `hwnd` is Fader's own window; `menu` is the
     // menu made above. TrackPopupMenu blocks until the menu closes. The

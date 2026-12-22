@@ -7,8 +7,8 @@ use crate::core::controller::Controller;
 use crate::core::edit::{rule_label, KeyKind};
 use crate::core::mixer::{step_level, GroupLevels, Matcher, SessionInfo};
 use crate::core::view::{
-    pretty_app, summarize_apps, GroupEditView, GroupSummary, MirrorView, MixerGroup, MixerView,
-    Notice, SettingsView, Slot, UpdatesView,
+    pretty_app, summarize_apps, DiscordView, GroupEditView, GroupSummary, MirrorView, MixerGroup,
+    MixerView, Notice, SettingsView, Slot, UpdatesView,
 };
 
 /// One app playing now, with its level.
@@ -226,7 +226,7 @@ pub fn settings_view(
     outputs: OutputNames,
     notice: Option<Notice>,
     update: &crate::core::update::Status,
-    discord: Option<Notice>,
+    discord: Option<DiscordView>,
 ) -> SettingsView {
     SettingsView {
         output: outputs.main,

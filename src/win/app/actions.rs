@@ -1,5 +1,6 @@
 //! Hotkeys and what each action does to the apps that are playing.
 use super::*;
+use crate::core::view::{group_color, MIRROR_ACCENT};
 
 impl App {
     pub(super) fn register_hotkeys(&mut self) {
@@ -127,12 +128,7 @@ impl App {
         let plan = match screens::group_plan(config, &self.levels, c, action, &playing, focused) {
             Ok(p) => p,
             Err(label) => {
-                return OsdRow {
-                    label,
-                    value: "Not playing".into(),
-                    level: None,
-                    muted: true,
-                }
+                return OsdRow::message(&label, "Not playing", true);
             }
         };
         // Every app in the group lands on the same level and mute.
@@ -155,23 +151,23 @@ impl App {
         if let Some(group) = config.groups.get(c).cloned() {
             self.levels.remember(&group, c, plan.level, plan.mute);
         }
+        let accent = config
+            .groups
+            .get(c)
+            .map_or(group_color("", 0), |g| group_color(&g.name, c));
         OsdRow {
             value: level_text(plan.level, plan.mute),
             label: plan.label,
             level: Some(plan.level),
             muted: plan.mute,
+            accent,
         }
     }
 
     pub(super) fn master_action(&mut self, action: Action) -> OsdRow {
         let label = "Windows volume".to_string();
         let Ok((vol, cur, muted)) = audio::master(&self.en) else {
-            return OsdRow {
-                label,
-                value: "No output device".into(),
-                level: None,
-                muted: true,
-            };
+            return OsdRow::message(&label, "No output device", true);
         };
         let (level, mute) = apply_action(action, (cur, muted), self.settings.config.step);
         vol.set(level, mute);
@@ -180,6 +176,7 @@ impl App {
             value: level_text(level, mute),
             level: Some(level),
             muted: mute,
+            accent: group_color("", 0),
         }
     }
 
@@ -202,6 +199,7 @@ impl App {
             value: level_text(level, mute),
             level: Some(level),
             muted: mute || self.mirror.is_none(),
+            accent: MIRROR_ACCENT,
         }
     }
 

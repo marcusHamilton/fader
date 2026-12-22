@@ -21,6 +21,10 @@ impl Rect {
     pub fn bottom(&self) -> f32 {
         self.y + self.h
     }
+    pub fn center_x(&self) -> f32 {
+        self.x + self.w / 2.0
+    }
+
     pub fn center_y(&self) -> f32 {
         self.y + self.h / 2.0
     }

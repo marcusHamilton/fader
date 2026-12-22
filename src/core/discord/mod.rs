@@ -24,7 +24,7 @@ use crate::core::config::DiscordConfig;
 use crate::core::mixer::{SessionInfo, DISCORD_PREFIX};
 use crate::core::screens::Playing;
 use crate::core::update::Request;
-use crate::core::view::Notice;
+use crate::core::view::DiscordView;
 use serde_json::{json, Value};
 use signin::{
     load_tokens, now_secs, pkce, save_tokens, token_request, tokens_from, Tokens, SCOPES,
@@ -309,7 +309,7 @@ impl Discord {
     }
 
     /// The Settings page's line about Discord, while it's set up.
-    pub fn notice(&self) -> Option<Notice> {
+    pub fn notice(&self) -> Option<DiscordView> {
         let status = self.status()?;
         let text = match (&status, self.members().len()) {
             (Status::Connected, 0) => "Connected. Join a voice channel to see who's in it.".into(),
@@ -317,8 +317,9 @@ impl Discord {
             (Status::Connected, n) => format!("Connected, with {n} others in your voice channel"),
             _ => status.text(),
         };
-        Some(Notice {
+        Some(DiscordView {
             text,
+            connected: status == Status::Connected,
             error: matches!(status, Status::Stopped(_)),
         })
     }

@@ -10,18 +10,18 @@ pub(super) fn layout_settings(l: &mut Layout, v: &SettingsView, t: &Theme, ui: &
     let header = page_header(l, t, ui, "Settings");
     let y = header.bottom() + 10.0;
     let y = sound_card(l, v, t, ui, y) + GAP;
+    let y = match &v.discord {
+        Some(d) => discord_card(l, t, d, y) + GAP,
+        None => y,
+    };
     let y = switches_card(l, v, t, ui, y) + GAP;
     let y = settings_file_card(l, t, ui, y) + GAP;
     let y = backup_card(l, v, t, ui, y);
     let y = updates_card(l, &v.updates, t, ui, y);
-    let y = match &v.discord {
-        Some(d) => discord_card(l, t, d, y + GAP - 6.0),
-        None => y,
-    };
     l.prims.push(Prim::Text {
         r: Rect::new(PAD + 4.0, y, WIDTH - 2.0 * PAD - 8.0, 26.0),
         text: v.version.clone(),
-        size: 11.5,
+        size: SMALL,
         bold: false,
         color: t.text2,
         align: Align::Left,
@@ -67,12 +67,7 @@ fn sound_card(l: &mut Layout, v: &SettingsView, t: &Theme, ui: &Interaction, y: 
 /// A row that opens something: title, detail and a chevron, lit on hover.
 fn list_row(l: &mut Layout, t: &Theme, ui: &Interaction, row: Rect, text: (&str, &str), hit: Hit) {
     if ui.hover == Some(hit) {
-        l.prims.push(Prim::Rect {
-            r: Rect::new(row.x + 4.0, row.y + 4.0, row.w - 8.0, row.h - 8.0),
-            radius: 8.0,
-            fill: t.card_hover,
-            stroke: None,
-        });
+        hover_fill(l, t, row.grow(-4.0, -4.0), R_CTRL);
     }
     title_and_detail(l, t, row, row.w - 60.0, text, t.text2);
     l.prims.push(Prim::Icon {
@@ -154,7 +149,7 @@ fn backup_card(l: &mut Layout, v: &SettingsView, t: &Theme, ui: &Interaction, y:
     for (k, (label, hit)) in buttons.into_iter().enumerate() {
         let k = k as f32;
         let r = Rect::new(
-            card.right() - 14.0 - (k + 1.0) * 80.0 - k * 8.0,
+            card.right() - INSET - (k + 1.0) * 80.0 - k * 8.0,
             card.center_y() - 16.0,
             80.0,
             32.0,
@@ -166,12 +161,12 @@ fn backup_card(l: &mut Layout, v: &SettingsView, t: &Theme, ui: &Interaction, y:
         l.prims.push(Prim::Text {
             r: Rect::new(PAD + 4.0, y, card.w - 8.0, 22.0),
             text: msg.text.clone(),
-            size: 12.0,
+            size: SMALL,
             bold: false,
             color: if msg.error {
                 DANGER
             } else {
-                group_color("", 0)
+                t.ink(group_color("", 0))
             },
             align: Align::Left,
         });
@@ -197,7 +192,7 @@ fn updates_card(l: &mut Layout, u: &UpdatesView, t: &Theme, ui: &Interaction, y:
     );
     if let Some(label) = &u.action {
         let r = Rect::new(
-            card.right() - 14.0 - button_w,
+            card.right() - INSET - button_w,
             card.y + ROW_H / 2.0 - 16.0,
             button_w,
             32.0,
@@ -221,13 +216,28 @@ fn updates_card(l: &mut Layout, u: &UpdatesView, t: &Theme, ui: &Interaction, y:
     card.bottom() + 6.0
 }
 
-/// Where the link to Discord stands, in one row. Returns the card's bottom.
-fn discord_card(l: &mut Layout, t: &Theme, d: &Notice, y: f32) -> f32 {
+/// Where the link to Discord stands, in one row with a status dot.
+/// Returns the card's bottom.
+fn discord_card(l: &mut Layout, t: &Theme, d: &DiscordView, y: f32) -> f32 {
     let card = Rect::new(PAD, y, WIDTH - 2.0 * PAD, ROW_H);
     card_box(l, t, card, t.card);
     let color = if d.error { DANGER } else { t.text2 };
-    title_and_detail(l, t, card, card.w - 40.0, ("Discord", &d.text), color);
-    card.bottom() + 6.0
+    title_and_detail(l, t, card, card.w - 50.0, ("Discord", &d.text), color);
+    let dot = if d.error {
+        DANGER
+    } else if d.connected {
+        CONNECTED
+    } else {
+        t.text2
+    };
+    l.prims.push(Prim::Circle {
+        cx: card.right() - 22.0,
+        cy: card.center_y(),
+        radius: 4.0,
+        fill: dot,
+        stroke: None,
+    });
+    card.bottom()
 }
 
 /// A row with a title, a detail line and a switch; the whole row flips it.
@@ -241,7 +251,12 @@ fn switch_row(
     hit: Hit,
 ) {
     title_and_detail(l, t, row, row.w - SWITCH_ROOM, words, t.text2);
-    let switch_at = Rect::new(row.right() - 58.0, row.center_y() - 11.0, 42.0, 22.0);
+    let switch_at = Rect::new(
+        row.right() - INSET - 42.0,
+        row.center_y() - 11.0,
+        42.0,
+        22.0,
+    );
     toggle(l, t, ui, switch_at, on, group_color("", 0), hit);
     l.hits.push((row, hit));
 }
@@ -251,14 +266,18 @@ fn outlined_button(l: &mut Layout, t: &Theme, ui: &Interaction, r: Rect, label: 
     let hovered = ui.hover == Some(hit);
     l.prims.push(Prim::Rect {
         r,
-        radius: 16.0,
-        fill: if hovered { t.card_hover } else { t.bg },
-        stroke: Some(t.border),
+        radius: r.h / 2.0,
+        fill: t.control,
+        // On a white card a light fill needs an edge; on a dark one it doesn't.
+        stroke: (!t.dark).then_some(t.border),
     });
+    if hovered {
+        hover_fill(l, t, r, r.h / 2.0);
+    }
     l.prims.push(Prim::Text {
         r,
         text: label.into(),
-        size: 12.5,
+        size: BODY,
         bold: true,
         color: t.text,
         align: Align::Center,
@@ -270,19 +289,18 @@ fn outlined_button(l: &mut Layout, t: &Theme, ui: &Interaction, r: Rect, label: 
 fn accent_button(l: &mut Layout, t: &Theme, ui: &Interaction, r: Rect, label: &str, hit: Hit) {
     let hovered = ui.hover == Some(hit);
     let accent = group_color("", 0);
-    let tint = accent.with_alpha(if t.dark { 60 } else { 36 });
     l.prims.push(Prim::Rect {
         r,
-        radius: 16.0,
-        fill: if hovered { accent } else { tint },
+        radius: r.h / 2.0,
+        fill: t.tint(accent, hovered),
         stroke: None,
     });
     l.prims.push(Prim::Text {
         r,
         text: label.into(),
-        size: 12.5,
+        size: BODY,
         bold: true,
-        color: if hovered { ON_ACCENT } else { accent },
+        color: t.ink(accent),
         align: Align::Center,
     });
     l.hits.push((r, hit));

@@ -2,6 +2,17 @@
 
 use super::*;
 
+/// The overlay that shows what's under the pointer, drawn over whatever is
+/// there already.
+pub(super) fn hover_fill(l: &mut Layout, t: &Theme, r: Rect, radius: f32) {
+    l.prims.push(Prim::Rect {
+        r,
+        radius,
+        fill: t.hover,
+        stroke: None,
+    });
+}
+
 pub(super) fn text_button(
     l: &mut Layout,
     t: &Theme,
@@ -12,12 +23,7 @@ pub(super) fn text_button(
     hit: Hit,
 ) {
     if ui.hover == Some(hit) {
-        l.prims.push(Prim::Rect {
-            r,
-            radius: 8.0,
-            fill: t.card_hover,
-            stroke: None,
-        });
+        hover_fill(l, t, r, R_CTRL);
     }
     l.prims.push(Prim::Icon {
         icon,
@@ -29,7 +35,7 @@ pub(super) fn text_button(
     l.prims.push(Prim::Text {
         r: Rect::new(r.x + 32.0, r.y, r.w - 36.0, r.h),
         text: label.into(),
-        size: 12.5,
+        size: BODY,
         bold: false,
         color: t.text,
         align: Align::Left,
@@ -47,12 +53,7 @@ pub(super) fn icon_button(
     hit: Hit,
 ) {
     if ui.hover == Some(hit) {
-        l.prims.push(Prim::Rect {
-            r,
-            radius: 8.0,
-            fill: t.card_hover,
-            stroke: None,
-        });
+        hover_fill(l, t, r, R_CTRL);
     }
     l.prims.push(Prim::Icon {
         icon,
@@ -79,7 +80,7 @@ pub(super) fn page_header(l: &mut Layout, t: &Theme, ui: &Interaction, title: &s
     l.prims.push(Prim::Text {
         r: Rect::new(header.x + 40.0, header.y, header.w - 140.0, header.h),
         text: title.into(),
-        size: 15.0,
+        size: TITLE,
         bold: true,
         color: t.text,
         align: Align::Left,
@@ -91,7 +92,7 @@ pub(super) fn section_label(l: &mut Layout, t: &Theme, y: f32, text: &str) -> f3
     l.prims.push(Prim::Text {
         r: Rect::new(PAD + 4.0, y, 200.0, 18.0),
         text: text.into(),
-        size: 11.5,
+        size: SMALL,
         bold: true,
         color: t.text2,
         align: Align::Left,
@@ -105,17 +106,24 @@ pub(super) enum Badge {
     Icon(Icon),
 }
 
-pub(super) fn badge(l: &mut Layout, cx: f32, cy: f32, b: Badge, fill: Color, fg: Color) {
+/// How far a card's text column sits from the card's left edge, past the badge.
+pub(super) const TEXT_X: f32 = 60.0;
+/// Where a badge's centre sits from the card's left edge.
+pub(super) const BADGE_X: f32 = 32.0;
+
+/// A round badge in the accent's tint, with a letter or an icon in its ink.
+pub(super) fn badge(l: &mut Layout, t: &Theme, (cx, cy): (f32, f32), b: Badge, accent: Color) {
+    let fg = t.ink(accent);
     l.prims.push(Prim::Circle {
         cx,
         cy,
-        radius: 17.0,
-        fill,
+        radius: 16.0,
+        fill: t.tint(accent, false),
         stroke: None,
     });
     match b {
         Badge::Letter(c) => l.prims.push(Prim::Text {
-            r: Rect::new(cx - 17.0, cy - 17.0, 34.0, 34.0),
+            r: Rect::new(cx - 16.0, cy - 16.0, 32.0, 32.0),
             text: c.to_uppercase().collect(),
             size: 15.0,
             bold: true,
@@ -153,12 +161,13 @@ pub(super) fn toggle(
     hit: Hit,
 ) {
     let hover = ui.hover == Some(hit);
-    let fill = if on {
-        accent
-    } else if hover {
-        t.card_hover
-    } else {
-        t.card
+    let fill = match (on, hover) {
+        (true, false) => t.strong(accent),
+        (true, true) => {
+            let toward = if t.dark { ON_ACCENT } else { Color::hex(0) };
+            t.strong(accent).mix(toward, 0.1)
+        }
+        (false, _) => t.card,
     };
     l.prims.push(Prim::Rect {
         r,
@@ -166,6 +175,9 @@ pub(super) fn toggle(
         fill,
         stroke: if on { None } else { Some(t.text2) },
     });
+    if hover && !on {
+        hover_fill(l, t, r, r.h / 2.0);
+    }
     let knob_r = if on { 7.0 } else { 6.0 };
     let cx = if on { r.right() - 11.0 } else { r.x + 11.0 };
     let knob = if on { ON_ACCENT } else { t.text2 };
@@ -190,8 +202,11 @@ pub(super) struct SliderCard<'a> {
     pub badge: Badge,
 }
 
-/// A card with a badge, a name and detail, the level, a mute button and a
-/// slider along the bottom.
+/// Room at the right end of a slider row for its level.
+pub(super) const LEVEL_W: f32 = 48.0;
+
+/// A card with a badge, a name and detail, a mute button, and the slider
+/// along the bottom with its level at the end.
 pub(super) fn slider_card(l: &mut Layout, t: &Theme, ui: &Interaction, card: Rect, c: &SliderCard) {
     let active = ui
         .hover
@@ -200,42 +215,42 @@ pub(super) fn slider_card(l: &mut Layout, t: &Theme, ui: &Interaction, card: Rec
     card_box(l, t, card, if active { t.card_hover } else { t.card });
     l.hits.push((card, Hit::Card(c.slot)));
 
-    let top = card.y + 12.0;
-    let tint = c.accent.with_alpha(if t.dark { 70 } else { 40 });
-    badge(l, card.x + 30.0, top + 17.0, c.badge, tint, c.accent);
+    let top = card.y + 14.0;
+    badge(l, t, (card.x + BADGE_X, top + 16.0), c.badge, c.accent);
     let is_mirror = c.slot == Slot::Mirror;
-    // Leave room for the level, the mute button and (dual output) the switch.
-    let text_w = card.w - 56.0 - if is_mirror { 162.0 } else { 108.0 };
+    // Leave room for the mute button and (dual output) the switch.
+    let right = if is_mirror {
+        card.right() - 70.0
+    } else {
+        card.right() - 10.0
+    };
+    let text_w = right - 36.0 - (card.x + TEXT_X);
     l.prims.push(Prim::Text {
-        r: Rect::new(card.x + 56.0, top - 1.0, text_w, 20.0),
+        r: Rect::new(card.x + TEXT_X, top - 2.0, text_w, 20.0),
         text: c.name.into(),
-        size: 14.0,
+        size: STRONG,
         bold: true,
         color: t.text,
         align: Align::Left,
     });
     l.prims.push(Prim::Text {
-        r: Rect::new(card.x + 56.0, top + 18.0, text_w, 18.0),
+        r: Rect::new(card.x + TEXT_X, top + 17.0, text_w, 18.0),
         text: c.detail.into(),
-        size: 12.0,
+        size: SMALL,
         bold: false,
         color: t.text2,
         align: Align::Left,
     });
-    // Left of the switch for dual output.
-    let right = if is_mirror {
-        card.right() - 66.0
-    } else {
-        card.right() - 12.0
-    };
-    level_and_mute(l, t, ui, right, top, c);
-    // The slider runs under the text, full width of the card's content.
+    mute_button(l, t, ui, Rect::new(right - 32.0, top, 32.0, 32.0), c);
+    // The slider runs under the text, with the level at its end.
+    let track_x = card.x + TEXT_X;
     let track = Rect::new(
-        card.x + 56.0,
+        track_x,
         card.bottom() - 24.0,
-        card.w - 56.0 - 24.0,
+        card.right() - INSET - LEVEL_W - track_x,
         4.0,
     );
+    level_text(l, t, card.right() - INSET, track, c.level, c.muted);
     let state = SliderState {
         slot: c.slot,
         level: c.level,
@@ -245,48 +260,52 @@ pub(super) fn slider_card(l: &mut Layout, t: &Theme, ui: &Interaction, card: Rec
     slider(l, t, ui, track, state);
 }
 
-/// The level as a percentage (or "Muted") and the mute button, ending at `right`.
-fn level_and_mute(
+/// The level as a percentage, or "Muted", right-aligned to `right` beside
+/// the slider `track`.
+pub(super) fn level_text(
     l: &mut Layout,
     t: &Theme,
-    ui: &Interaction,
     right: f32,
-    top: f32,
-    c: &SliderCard,
+    track: Rect,
+    level: f32,
+    muted: bool,
 ) {
-    let mute = Rect::new(right - 32.0, top + 1.0, 32.0, 32.0);
-    if ui.hover == Some(Hit::Mute(c.slot)) || c.muted {
+    l.prims.push(Prim::Text {
+        r: Rect::new(
+            right - LEVEL_W + 4.0,
+            track.center_y() - 10.0,
+            LEVEL_W - 4.0,
+            20.0,
+        ),
+        text: if muted { "Muted".into() } else { pct(level) },
+        size: BODY,
+        bold: true,
+        color: if muted { t.text2 } else { t.text },
+        align: Align::Right,
+    });
+}
+
+/// The speaker button that mutes a group, red while it's muted.
+fn mute_button(l: &mut Layout, t: &Theme, ui: &Interaction, r: Rect, c: &SliderCard) {
+    if c.muted {
         l.prims.push(Prim::Rect {
-            r: mute,
-            radius: 8.0,
-            fill: if c.muted {
-                DANGER.with_alpha(40)
-            } else {
-                t.border
-            },
+            r,
+            radius: R_CTRL,
+            fill: DANGER.with_alpha(40),
             stroke: None,
         });
     }
+    if ui.hover == Some(Hit::Mute(c.slot)) {
+        hover_fill(l, t, r, R_CTRL);
+    }
     l.prims.push(Prim::Icon {
         icon: if c.muted { Icon::Muted } else { Icon::Volume },
-        cx: mute.x + 16.0,
-        cy: mute.center_y(),
+        cx: r.center_x(),
+        cy: r.center_y(),
         size: 15.0,
         color: if c.muted { DANGER } else { t.text2 },
     });
-    l.hits.push((mute, Hit::Mute(c.slot)));
-    l.prims.push(Prim::Text {
-        r: Rect::new(mute.x - 56.0, top, 50.0, 34.0),
-        text: if c.muted {
-            "Muted".into()
-        } else {
-            pct(c.level)
-        },
-        size: 14.0,
-        bold: true,
-        color: if c.muted { t.text2 } else { t.text },
-        align: Align::Right,
-    });
+    l.hits.push((r, Hit::Mute(c.slot)));
 }
 
 /// What a slider shows and which level it moves.
@@ -306,10 +325,14 @@ pub(super) fn slider(l: &mut Layout, t: &Theme, ui: &Interaction, track: Rect, s
         muted,
         accent,
     } = state;
-    let fill = if muted { t.muted_fill } else { accent };
+    let fill = if muted {
+        t.muted_fill
+    } else {
+        t.strong(accent)
+    };
     l.prims.push(Prim::Rect {
         r: track,
-        radius: 2.0,
+        radius: track.h / 2.0,
         fill: t.track,
         stroke: None,
     });
@@ -317,7 +340,7 @@ pub(super) fn slider(l: &mut Layout, t: &Theme, ui: &Interaction, track: Rect, s
     if fw > 0.5 {
         l.prims.push(Prim::Rect {
             r: Rect::new(track.x, track.y, fw, track.h),
-            radius: 2.0,
+            radius: track.h / 2.0,
             fill,
             stroke: None,
         });
@@ -329,7 +352,7 @@ pub(super) fn slider(l: &mut Layout, t: &Theme, ui: &Interaction, track: Rect, s
         cy: track.center_y(),
         radius: 10.0,
         fill: t.thumb,
-        stroke: Some(t.border),
+        stroke: Some(t.thumb_ring),
     });
     l.prims.push(Prim::Circle {
         cx: tx,
@@ -349,7 +372,7 @@ pub(super) fn slider(l: &mut Layout, t: &Theme, ui: &Interaction, track: Rect, s
 pub(super) fn card_box(l: &mut Layout, t: &Theme, r: Rect, fill: Color) {
     l.prims.push(Prim::Rect {
         r,
-        radius: 10.0,
+        radius: R_CARD,
         fill,
         stroke: Some(t.border),
     });
@@ -358,7 +381,7 @@ pub(super) fn card_box(l: &mut Layout, t: &Theme, r: Rect, fill: Color) {
 /// The hairline between two rows of one card, along `row`'s top.
 pub(super) fn divider(l: &mut Layout, t: &Theme, row: Rect) {
     l.prims.push(Prim::Rect {
-        r: Rect::new(row.x + 14.0, row.y, row.w - 28.0, 1.0),
+        r: Rect::new(row.x + INSET, row.y, row.w - 2.0 * INSET, 1.0),
         radius: 0.0,
         fill: t.border,
         stroke: None,
@@ -375,17 +398,17 @@ pub(super) fn title_and_detail(
     detail_color: Color,
 ) {
     l.prims.push(Prim::Text {
-        r: Rect::new(row.x + 16.0, row.y + 12.0, width, 20.0),
+        r: Rect::new(row.x + INSET, row.y + 12.0, width, 20.0),
         text: title.into(),
-        size: 13.5,
+        size: STRONG,
         bold: true,
         color: t.text,
         align: Align::Left,
     });
     l.prims.push(Prim::Text {
-        r: Rect::new(row.x + 16.0, row.y + 32.0, width, 18.0),
+        r: Rect::new(row.x + INSET, row.y + 32.0, width, 18.0),
         text: detail.into(),
-        size: 12.0,
+        size: SMALL,
         bold: false,
         color: detail_color,
         align: Align::Left,
