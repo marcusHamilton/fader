@@ -166,11 +166,7 @@ fn backup_card(l: &mut Layout, v: &SettingsView, t: &Theme, ui: &Interaction, y:
             text: msg.text.clone(),
             size: SMALL,
             bold: false,
-            color: if msg.error {
-                DANGER
-            } else {
-                t.ink(ACCENT)
-            },
+            color: if msg.error { DANGER } else { t.ink(ACCENT) },
             align: Align::Left,
         });
         y += 24.0;
@@ -249,15 +245,7 @@ fn discord_card(
         42.0,
         22.0,
     );
-    toggle(
-        l,
-        t,
-        ui,
-        switch_at,
-        d.on,
-        ACCENT,
-        Hit::DiscordSwitch,
-    );
+    toggle(l, t, ui, switch_at, d.on, ACCENT, Hit::DiscordSwitch);
     l.hits.push((first, Hit::DiscordSwitch));
     if d.on && d.field.is_none() {
         let dot = if d.error {

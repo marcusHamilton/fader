@@ -325,16 +325,21 @@ impl Controller {
     }
 
     fn go(&mut self, page: Page, cmds: &mut Vec<UiCmd>) {
-        self.leave_text(cmds);
-        if self.recording.take().is_some() {
-            cmds.push(UiCmd::Recording(false));
-        }
+        self.leave_page(cmds);
         self.page = page;
+        cmds.push(UiCmd::Refresh);
+    }
+
+    /// Finishes what the page had half done: keeps what was typed, stops
+    /// recording a key, forgets a pending delete, an error and the hover.
+    /// The next page is laid out afresh.
+    fn leave_page(&mut self, cmds: &mut Vec<UiCmd>) {
+        self.leave_text(cmds);
+        self.stop_recording(cmds);
         self.confirm_delete = false;
         self.error = None;
         self.ui = Interaction::default();
         self.layout = None;
-        cmds.push(UiCmd::Refresh);
     }
 
     /// Shows a list page. The app gives it a `Screen::Picker` on the refresh.
@@ -351,20 +356,11 @@ impl Controller {
     /// anything half done and goes back to the mixer for next time.
     pub fn close(&mut self) -> Vec<UiCmd> {
         let mut cmds = Vec::new();
-        // What was typed is kept, as leaving the box would.
-        self.leave_text(&mut cmds);
-        if self.recording.take().is_some() {
-            cmds.push(UiCmd::Recording(false));
-        }
+        self.leave_page(&mut cmds);
         if let Some((slot, v)) = self.drag.take() {
             cmds.push(UiCmd::EndDrag(slot, v));
         }
-        self.ui = Interaction::default();
-        self.confirm_delete = false;
-        self.error = None;
         self.page = Page::Mixer;
-        // Laid out afresh when it opens, without this time's hover.
-        self.layout = None;
         cmds
     }
 
@@ -415,8 +411,8 @@ impl Controller {
         if hit != Some(Hit::DeleteGroup) {
             self.confirm_delete = false;
         }
-        if !matches!(hit, Some(Hit::KeyChip(_))) && self.recording.take().is_some() {
-            cmds.push(UiCmd::Recording(false));
+        if !matches!(hit, Some(Hit::KeyChip(_))) {
+            self.stop_recording(cmds);
         }
     }
 
@@ -442,7 +438,7 @@ impl Controller {
         } else if let Some(page) = self.page_for(hit) {
             self.go(page, cmds);
         } else {
-            self.click_on_group_page(hit, cmds);
+            self.click_on_page(hit, cmds);
         }
     }
 
@@ -501,7 +497,9 @@ impl Controller {
         }
     }
 
-    fn click_on_group_page(&mut self, hit: Hit, cmds: &mut Vec<UiCmd>) {
+    /// A click on something that belongs to the page showing: a group's rows,
+    /// a list page's rows, the Application ID box, a key chip.
+    fn click_on_page(&mut self, hit: Hit, cmds: &mut Vec<UiCmd>) {
         match (hit, self.page) {
             (Hit::Pick(i), Page::Picker(picker)) => {
                 cmds.push(UiCmd::Picked(picker, i));
@@ -540,8 +538,7 @@ impl Controller {
     /// Clicking a key starts recording it; clicking it again stops.
     fn toggle_recording(&mut self, kind: KeyKind, cmds: &mut Vec<UiCmd>) {
         if self.recording == Some(kind) {
-            self.recording = None;
-            cmds.push(UiCmd::Recording(false));
+            self.stop_recording(cmds);
         } else {
             if self.recording.is_none() {
                 cmds.push(UiCmd::Recording(true));

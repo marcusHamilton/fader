@@ -175,6 +175,11 @@ pub fn phones_score(headsets: &[String], d: &DeviceInfo) -> u8 {
     }
 }
 
+/// A poisoned lock only means a panic elsewhere; the data is still usable.
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// An open dongle that can be asked for its status.
 pub trait Dongle: Send {
     /// Sends the model's question and returns the first reply that answers
@@ -272,9 +277,9 @@ impl HeadsetWatch {
     /// Says which models to watch, starting the thread the first time one
     /// is wanted. Watching none puts it to sleep.
     pub fn want(&mut self, models: Vec<&'static str>) {
-        let (lock, wake) = &*self.shared;
+        let (state, wake) = &*self.shared;
         {
-            let mut s = lock.lock().unwrap_or_else(|e| e.into_inner());
+            let mut s = lock(state);
             if s.wanted == models {
                 return;
             }
@@ -297,7 +302,7 @@ impl HeadsetWatch {
         {
             Ok(_) => self.started = true,
             Err(e) => {
-                let mut s = lock.lock().unwrap_or_else(|e| e.into_inner());
+                let mut s = lock(state);
                 s.log.push(format!(
                     "Couldn't start asking headsets whether they're on: {e}"
                 ));
@@ -309,29 +314,30 @@ impl HeadsetWatch {
 
     /// Models switched on since the last call after their dongle went quiet.
     fn take_woke(&self) -> Vec<&'static str> {
-        let mut s = self.shared.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut s = lock(&self.shared.0);
         std::mem::take(&mut s.woke)
     }
 
     /// Whether the model's dongle stopped answering while it read off.
     fn went_quiet(&self, model: &str) -> bool {
-        let s = self.shared.0.lock().unwrap_or_else(|e| e.into_inner());
+        let s = lock(&self.shared.0);
         s.quiet.contains(&model)
     }
 
     /// Whether the model's headset is on, once two reads agree.
     pub fn power(&self, model: &str) -> Option<Power> {
-        let s = self.shared.0.lock().unwrap_or_else(|e| e.into_inner());
+        let s = lock(&self.shared.0);
         s.power.get(model).copied()
     }
 
     /// Log lines since the last call.
     pub fn take_log(&self) -> Vec<String> {
-        let mut s = self.shared.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut s = lock(&self.shared.0);
         std::mem::take(&mut s.log)
     }
 }
 
+#[derive(Default)]
 struct Watched {
     dongle: Option<Box<dyn Dongle>>,
     looked: Option<Instant>,
@@ -343,12 +349,12 @@ struct Watched {
 }
 
 fn watch(shared: Arc<(Mutex<Shared>, Condvar)>, open: Opener) {
-    let (lock, wake) = &*shared;
+    let (state, wake) = &*shared;
     let mut watched: HashMap<&'static str, Watched> = HashMap::new();
     let mut seen_generation = u64::MAX;
     loop {
         let (wanted, generation) = {
-            let mut s = lock.lock().unwrap_or_else(|e| e.into_inner());
+            let mut s = lock(state);
             while s.wanted.is_empty() {
                 // Nothing to watch: close the dongles and sleep until asked.
                 watched.clear();
@@ -370,19 +376,13 @@ fn watch(shared: Arc<(Mutex<Shared>, Condvar)>, open: Opener) {
         let mut lines = Vec::new();
         let mut changes = Vec::new();
         for model in MODELS.iter().filter(|m| wanted.contains(&m.name)) {
-            let w = watched.entry(model.name).or_insert_with(|| Watched {
-                dongle: None,
-                looked: None,
-                reading: Reading::default(),
-                last_said: String::new(),
-                last_error: String::new(),
-            });
+            let w = watched.entry(model.name).or_default();
             if let Some(change) = ask_once(model, w, open, &mut lines) {
                 changes.push((model.name, change));
             }
         }
         {
-            let mut s = lock.lock().unwrap_or_else(|e| e.into_inner());
+            let mut s = lock(state);
             // Reads begun before `want` changed are left out; the next ones count.
             if s.generation != generation {
                 // Dropped as stale, so read again from scratch: otherwise a

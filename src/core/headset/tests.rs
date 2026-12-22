@@ -165,13 +165,7 @@ fn asking_logs_each_new_decision() {
             Err("the dongle was unplugged".into()),
         ]))))
     }
-    let mut w = Watched {
-        dongle: None,
-        looked: None,
-        reading: Reading::default(),
-        last_said: String::new(),
-        last_error: String::new(),
-    };
+    let mut w = Watched::default();
     let mut lines = Vec::new();
     let m = &MODELS[0];
     assert_eq!(ask_once(m, &mut w, open, &mut lines), None);

@@ -53,9 +53,11 @@ impl Controller {
         }
     }
 
+    /// Stops recording a hotkey, if one is being recorded.
     pub(super) fn stop_recording(&mut self, cmds: &mut Vec<UiCmd>) {
-        self.recording = None;
-        cmds.push(UiCmd::Recording(false));
+        if self.recording.take().is_some() {
+            cmds.push(UiCmd::Recording(false));
+        }
     }
 
     /// Saves a group's hotkey, when a group page is showing.
