@@ -28,11 +28,20 @@ pub struct Config {
     pub discord: DiscordConfig,
 }
 
+/// The Application ID of the Discord app Fader signs in through when the
+/// settings name none. It's public, like any app's id, and needs no secret;
+/// Discord only lets the people the app's owner added as testers use it.
+/// Anyone else is asked for their own app's ID instead.
+pub const BUILT_IN_DISCORD_APP: &str = "1584786980921933867";
+
 /// Controlling people in your Discord voice channel (a music bot, say),
-/// through your own Discord app. Off until `client_id` is filled in.
+/// through a Discord app. Off until you turn it on.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DiscordConfig {
-    /// The Application ID of your app in the Discord Developer Portal.
+    /// Turned on in Settings, or by naming an app here.
+    pub on: bool,
+    /// Your own app's Application ID from the Discord Developer Portal, in
+    /// place of the one built in.
     pub client_id: String,
     /// A redirect the app lists under OAuth2; Discord asks for one when
     /// Fader trades the sign-in for a token.
@@ -42,6 +51,7 @@ pub struct DiscordConfig {
 impl Default for DiscordConfig {
     fn default() -> Self {
         DiscordConfig {
+            on: false,
             client_id: String::new(),
             redirect: DISCORD_REDIRECT.into(),
         }
@@ -49,8 +59,23 @@ impl Default for DiscordConfig {
 }
 
 impl DiscordConfig {
+    /// The app Fader signs in through: yours, or the one built in.
+    pub fn app_id(&self) -> &str {
+        if self.client_id.is_empty() {
+            BUILT_IN_DISCORD_APP
+        } else {
+            &self.client_id
+        }
+    }
+
+    /// Whether Fader signs in through the app it came with.
+    pub fn uses_built_in_app(&self) -> bool {
+        self.client_id.is_empty()
+    }
+
+    /// Turned on, with an app to sign in through.
     pub fn enabled(&self) -> bool {
-        !self.client_id.is_empty()
+        self.on && !self.app_id().is_empty()
     }
 }
 
@@ -325,6 +350,9 @@ struct RawRoute {
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 struct RawDiscord {
+    /// Left out, naming an app turns it on, as before there was a switch.
+    #[serde(default)]
+    enabled: Option<bool>,
     #[serde(default)]
     client_id: String,
     #[serde(default)]
@@ -484,6 +512,7 @@ fn parse_discord(raw: RawDiscord, errors: &mut Errors) -> DiscordConfig {
         errors.add("discord.redirect should be a web address, like http://localhost");
     }
     DiscordConfig {
+        on: raw.enabled.unwrap_or(!client_id.is_empty()),
         client_id,
         redirect: if redirect.is_empty() {
             DISCORD_REDIRECT.to_string()
@@ -682,6 +711,18 @@ pub fn parse_actions(text: &str, groups: &[Group]) -> Result<Vec<Action>, String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_discord_switch_and_app() {
+        let named = Config::parse("[discord]\nclient_id = \"42\"\n").unwrap();
+        assert!(named.discord.on, "naming an app turns it on");
+        assert_eq!(named.discord.app_id(), "42");
+        let off = Config::parse("[discord]\nenabled = false\nclient_id = \"42\"\n").unwrap();
+        assert!(!off.discord.on && !off.discord.enabled());
+        let built_in = Config::parse("[discord]\nenabled = true\n").unwrap();
+        assert!(built_in.discord.uses_built_in_app());
+        assert_eq!(built_in.discord.enabled(), !BUILT_IN_DISCORD_APP.is_empty());
+    }
 
     #[test]
     fn discord_members_and_the_discord_section() {

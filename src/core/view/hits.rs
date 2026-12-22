@@ -34,6 +34,8 @@ pub enum Hit {
     StartupSwitch,
     PopupSwitch,
     FollowHeadphonesSwitch,
+    DiscordSwitch,
+    AppIdField,
     OpenFile,
     Export,
     Import,

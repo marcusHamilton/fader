@@ -94,7 +94,10 @@ impl App {
                 self.output_names(),
                 self.notice.clone(),
                 &self.updater.status,
-                self.discord.notice(),
+                self.discord.view(
+                    &self.settings.config.discord,
+                    w.ctl.editing_app_id.as_deref(),
+                ),
             )),
             Page::Picker(p) => Screen::Picker(self.picker(p)),
         }
@@ -293,6 +296,13 @@ impl App {
                 self.update_next(next);
                 true
             }
+            UiCmd::Paste => {
+                let text = clipboard_text().unwrap_or_default();
+                if let Some(w) = &mut self.win {
+                    w.ctl.paste(&text);
+                }
+                true
+            }
             UiCmd::ToggleMute(_) | UiCmd::Wheel(_, _) | UiCmd::Refresh => true,
         }
     }
@@ -412,4 +422,20 @@ fn catch_all_detail(rule: &AppRule) -> &'static str {
         AppRule::Focused => "Whatever app is in front, like your game",
         _ => "Notification and alert sounds",
     }
+}
+
+/// The clipboard's text, from whichever clipboard tool is there: Wayland's
+/// wl-paste, or xclip or xsel on X11.
+fn clipboard_text() -> Option<String> {
+    let tools: [(&str, &[&str]); 3] = [
+        ("wl-paste", &["--no-newline"]),
+        ("xclip", &["-o", "-selection", "clipboard"]),
+        ("xsel", &["--clipboard", "--output"]),
+    ];
+    tools.iter().find_map(|(tool, args)| {
+        let out = std::process::Command::new(tool).args(*args).output().ok()?;
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    })
 }

@@ -154,38 +154,50 @@ In the settings file it's `follow_headphones = true` under `[outputs]`.
 
 Fader can turn one person in your Discord voice channel up and down, such as
 the music bot, without touching your friends. It sets the same per-user
-volume as right-clicking them in Discord. Discord only lets your own
-registered app do this, so the setup takes a few minutes, once:
+volume as right-clicking them in Discord, so nobody else hears a change.
 
-1. Open the [Discord Developer Portal](https://discord.com/developers/applications)
-   and make a new application (call it Fader), or use one you have. Copy its
-   **Application ID** from General Information.
-2. On its **OAuth2** page, add `http://localhost` under Redirects, turn on
-   **Public Client**, and save. Public Client lets Fader sign in without a
-   client secret.
-3. In Fader's settings file, add:
-   ```toml
-   [discord]
-   client_id = "your Application ID"
-   ```
-   and reload the settings.
-4. With Discord open, Discord asks you to let Fader in. Approve it. Settings
-   in Fader's window then shows **Discord: Connected**.
-5. Join a voice channel with the bot, open a group (or make a "Music bot"
+1. Turn on **Discord music bot** in Fader's Settings, with Discord open.
+2. Discord asks you to let Fader in. Approve it. Settings then shows
+   **Connected**.
+3. Join a voice channel with the bot, open a group (or make a "Music bot"
    one), click **Add app**, and pick the bot. It's listed under **Playing
    now**, beside your apps. Give the group its own keys.
 
 The bot's level in Fader is its volume in Discord, where 100% is Discord's
-normal. It is set in your Discord only, like right-clicking the bot yourself,
-so nobody else hears a change. In the settings file a person is
-`"discord:<username>"`, as in `apps = ["discord:rythm"]`.
+normal. In the settings file a person is `"discord:<username>"`, as in
+`apps = ["discord:rythm"]`. If Discord is closed, or the switch is off, a
+Discord group just shows as not playing; every other group and hotkey works
+as usual.
 
-If Discord says Fader isn't allowed, Discord may only let apps it has approved
-use this. Adding your own account under **App Testers** in the Developer
-Portal usually gets past it. If your app can't be a public client, put its
-client secret alone in a file named `discord-secret` next to the settings
-file; Fader only reads it. The sign-in is kept in `discord-token` there, only
-readable by you; delete it to sign in again.
+### Connect Discord with your own app
+
+Fader comes with a Discord app that Discord only opens to the people its owner
+has added. If Settings shows **Connect Discord** instead, use your own app,
+which takes a few minutes, once:
+
+1. Open the [Discord Developer Portal](https://discord.com/developers/applications)
+   and make a new application (call it Fader). Copy its **Application ID**
+   from General Information.
+2. On its **OAuth2** page, add `http://localhost` under Redirects, turn on
+   **Public Client**, and save. Public Client lets Fader sign in without a
+   client secret.
+3. Paste the Application ID into the box in Settings and press Enter
+   (or put `client_id = "…"` under `[discord]` in the settings file).
+4. Approve Fader when Discord asks.
+
+If Discord says no to your own app, add your account under **App Testers**
+in the Developer Portal. Turning the switch off and on asks Discord again.
+If your app can't be a public client, put its client secret alone in a file
+named `discord-secret` next to the settings file; Fader only reads it. The
+sign-in is kept in `discord-token` there, only readable by you; delete it to
+sign in again.
+
+### Sharing the built-in app with friends
+
+If you own the app Fader comes with, add each friend's Discord account under
+**App Testers** in the Developer Portal (up to 50). They then just turn the
+switch on. The app's OAuth2 page needs `http://localhost` under Redirects and
+**Public Client** on.
 
 ## Sending one app somewhere else
 

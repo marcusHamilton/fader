@@ -49,7 +49,7 @@ pub fn layout(screen: &Screen, theme: &Theme, ui: &Interaction, m: &dyn Measure)
         Screen::Mixer(v) => layout_mixer(&mut l, v, theme, ui, m),
         Screen::Groups(g) => layout_groups(&mut l, g, theme, ui, m),
         Screen::Group(g) => layout_group(&mut l, g, theme, ui, m),
-        Screen::Settings(v) => layout_settings(&mut l, v, theme, ui),
+        Screen::Settings(v) => layout_settings(&mut l, v, theme, ui, m),
         Screen::Picker(v) => layout_picker(&mut l, v, theme, ui),
     }
     // Background goes first.

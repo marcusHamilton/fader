@@ -108,7 +108,12 @@ impl App {
                 self.output_names(),
                 self.settings_notice.clone(),
                 &self.updater.status,
-                self.discord.notice(),
+                self.discord.view(
+                    &config.discord,
+                    self.flyout
+                        .as_ref()
+                        .and_then(|f| f.ctl.editing_app_id.as_deref()),
+                ),
             )),
             Page::Group(c) => {
                 let shown = self
@@ -218,6 +223,13 @@ impl App {
                 self.unregister_hotkeys();
                 if !on {
                     self.register_hotkeys();
+                }
+                true
+            }
+            UiCmd::Paste => {
+                let text = crate::win::util::clipboard_text(self.hwnd).unwrap_or_default();
+                if let Some(f) = &mut self.flyout {
+                    f.ctl.paste(&text);
                 }
                 true
             }

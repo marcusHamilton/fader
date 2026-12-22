@@ -226,7 +226,7 @@ pub fn settings_view(
     outputs: OutputNames,
     notice: Option<Notice>,
     update: &crate::core::update::Status,
-    discord: Option<DiscordView>,
+    discord: DiscordView,
 ) -> SettingsView {
     SettingsView {
         output: outputs.main,
@@ -250,6 +250,47 @@ pub fn settings_view(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_discord_group_without_discord_just_isnt_playing() {
+        let c = Config::parse(
+            "[[group]]\nname = \"Everything\"\napps = [\"@other\"]\n[[group]]\nname = \"Bot\"\napps = [\"discord:rythm\"]\n",
+        )
+        .unwrap();
+        let playing = vec![Playing {
+            info: SessionInfo {
+                pid: 1,
+                exe: "chrome".into(),
+                system: false,
+            },
+            level: 0.5,
+            muted: false,
+        }];
+        let levels = GroupLevels::default();
+        let down = |g| Action::Down(Target::Group(g));
+        // No Discord: the bot's group is quiet, and the other group still works.
+        assert_eq!(
+            group_plan(&c, &levels, 1, down(1), &playing, None),
+            Err("Bot".into())
+        );
+        let everything = group_plan(&c, &levels, 0, down(0), &playing, None);
+        assert_eq!(everything.map(|p| p.hits), Ok(vec![0]));
+        let view = mixer_view(
+            &c,
+            &levels,
+            &playing,
+            None,
+            String::new(),
+            MirrorView {
+                device: None,
+                on: false,
+                level: 1.0,
+                muted: false,
+            },
+            "System",
+        );
+        assert_eq!(view.groups.len(), 2);
+    }
 
     #[test]
     fn a_plan_for_a_group_that_is_gone_or_silent() {

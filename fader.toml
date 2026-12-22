@@ -62,10 +62,11 @@ follow_headphones = false
 [updates]
 auto = true
 
-# Discord voice channel members in groups: put your own Discord app's
-# Application ID here (SETUP.md walks through making one). Leave it out and
-# Fader never talks to Discord.
+# Discord voice channel members in groups (the Discord music bot switch in
+# Settings). Off by default; while it's off Fader never talks to Discord.
+# client_id is only for using your own Discord app (SETUP.md).
 # [discord]
+# enabled = true
 # client_id = "123456789012345678"
 
 # Hotkeys work while you play. A key can be a combo ("Shift+F8",

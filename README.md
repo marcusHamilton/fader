@@ -79,7 +79,7 @@ game-and-Discord side without a driver.
   the main output; unplugging them goes back to what you had before.
 - 🤖 **Music bot on its own keys.** Put someone from your Discord voice
   channel, like the music bot, in a group, and turn them down without touching
-  your friends. Opt-in, through your own Discord app.
+  your friends. Opt-in, one switch in Settings.
 - 🔀 **Split output.** Send one app to a different device: Discord to the
   headset, the game to the speakers.
 - 🆕 **New apps join their group's level** the moment they start playing.
@@ -181,9 +181,8 @@ example apps and devices.
 
 No accounts, no telemetry, no analytics. The only thing Fader sends over the
 network is the update check to GitHub, which sends nothing about you or your
-setup. If you turn on the Discord music-bot group, Fader also signs in to
-Discord through your own Discord app, and keeps that sign-in in a private file
-on your computer.
+setup. If you turn on the Discord music bot switch, Fader also signs in to
+Discord, and keeps that sign-in in a private file on your computer.
 [SECURITY.md](SECURITY.md) has the details.
 
 ## Working on it

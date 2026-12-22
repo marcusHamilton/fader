@@ -75,3 +75,36 @@ pub fn log(msg: impl AsRef<str>) {
         eprintln!("{}", msg.as_ref());
     }
 }
+
+/// The clipboard's text, if it holds any.
+pub fn clipboard_text(owner: windows::Win32::Foundation::HWND) -> Option<String> {
+    use windows::Win32::Foundation::HGLOBAL;
+    use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
+    use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
+    use windows::Win32::System::Ole::CF_UNICODETEXT;
+    // SAFETY: the clipboard is opened for Fader's own live window and closed
+    // before returning. The data handle belongs to the clipboard; it's read
+    // only between GlobalLock and GlobalUnlock, as a NUL-terminated wide
+    // string, which is what CF_UNICODETEXT holds.
+    unsafe {
+        OpenClipboard(Some(owner)).ok()?;
+        let text = GetClipboardData(CF_UNICODETEXT.0 as u32)
+            .ok()
+            .and_then(|data| {
+                let memory = HGLOBAL(data.0);
+                let p = GlobalLock(memory) as *const u16;
+                if p.is_null() {
+                    return None;
+                }
+                let mut len = 0;
+                while *p.add(len) != 0 && len < 4096 {
+                    len += 1;
+                }
+                let text = String::from_utf16_lossy(std::slice::from_raw_parts(p, len));
+                let _ = GlobalUnlock(memory);
+                Some(text)
+            });
+        let _ = CloseClipboard();
+        text
+    }
+}

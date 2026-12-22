@@ -238,6 +238,7 @@ mod tests {
     fn settings() -> LinkSettings {
         LinkSettings {
             client_id: "123".into(),
+            built_in: false,
             redirect: "http://localhost".into(),
             dir: PathBuf::new(),
         }

@@ -1,7 +1,7 @@
 //! The wire to the Discord app on this computer: its framing, commands
 //! and answers, and finding its named pipe (Windows) or socket (Linux).
 
-use super::Problem;
+use super::{Problem, Refusal};
 use serde_json::{json, Value};
 use std::io::{self, Read, Write};
 #[cfg(unix)]
@@ -122,9 +122,7 @@ impl Rpc {
                 .get("message")
                 .and_then(Value::as_str)
                 .unwrap_or("no reason given");
-            return Err(Problem::Refused(format!(
-                "Discord refused the connection ({why}). Check the Application ID under [discord]."
-            )));
+            return Err(Problem::Refused(Refusal::NotAllowed(why.to_string())));
         }
         if frame.get("evt").and_then(Value::as_str) != Some("READY") {
             return Err(Problem::Lost("Discord didn't say it was ready".into()));
@@ -355,7 +353,7 @@ mod tests {
         )]);
         assert!(matches!(
             Rpc::handshake(pipe, "1"),
-            Err(Problem::Refused(m)) if m.contains("Invalid Client ID")
+            Err(Problem::Refused(Refusal::NotAllowed(m))) if m.contains("Invalid Client ID")
         ));
     }
 

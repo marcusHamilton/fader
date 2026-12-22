@@ -72,6 +72,11 @@ mod shots {
                 screen: settings(),
                 ui: Interaction::default(),
             },
+            Shot {
+                name: "settings-connect-discord",
+                screen: connect_discord(),
+                ui: Interaction::default(),
+            },
         ]
     }
 
@@ -158,12 +163,36 @@ mod shots {
                 action: Some("Check now".into()),
                 error: false,
             },
-            discord: Some(DiscordView {
+            discord: DiscordView {
+                on: true,
+                title: "Discord music bot".into(),
                 text: "Connected, with 2 others in your voice channel".into(),
+                hint: None,
                 connected: true,
                 error: false,
-            }),
+                field: None,
+            },
         })
+    }
+
+    /// Settings while Discord needs your own app's ID, typed half way.
+    fn connect_discord() -> Screen {
+        let Screen::Settings(mut v) = settings() else {
+            return settings();
+        };
+        v.discord = DiscordView {
+            on: true,
+            title: "Connect Discord".into(),
+            text: "Paste your Discord app's Application ID".into(),
+            hint: Some("SETUP.md (A Discord music bot) shows how to make an app in a few minutes. Everything else in Fader works without it.".into()),
+            connected: false,
+            error: false,
+            field: Some(AppIdField {
+                text: "1452".into(),
+                editing: true,
+            }),
+        };
+        Screen::Settings(v)
     }
 
     fn save(l: &Layout, fonts: &Fonts, path: &str) {

@@ -34,6 +34,9 @@ pub enum UiCmd {
     Recording(bool),
     /// The page or something on it changed; rebuild the screen.
     Refresh,
+    /// Ctrl+V in a text field: the app reads the clipboard and hands the
+    /// text to `Controller::paste`.
+    Paste,
 }
 
 impl UiCmd {
@@ -121,6 +124,9 @@ pub const VK_BACK: u32 = 0x08;
 pub const VK_RETURN: u32 = 0x0D;
 pub const VK_ESCAPE: u32 = 0x1B;
 pub const VK_DELETE: u32 = 0x2E;
+const VK_V: u32 = 0x56;
+/// Discord's ids are 17 to 20 digits; a little room past that.
+const MAX_APP_ID: usize = 25;
 
 fn is_modifier(vk: u32) -> bool {
     matches!(vk, 0x10 | 0x11 | 0x12 | 0x5B | 0x5C | 0xA0..=0xA5)
@@ -160,6 +166,8 @@ pub struct Controller {
     /// The slider being dragged and its value, shown before the app confirms it.
     pub drag: Option<(Slot, f32)>,
     pub editing_name: Option<String>,
+    /// The Discord Application ID being typed or pasted in Settings.
+    pub editing_app_id: Option<String>,
     pub recording: Option<KeyKind>,
     pub error: Option<String>,
     pub confirm_delete: bool,
@@ -197,6 +205,7 @@ impl Controller {
             theme,
             drag: None,
             editing_name: None,
+            editing_app_id: None,
             recording: None,
             error: None,
             confirm_delete: false,
@@ -275,6 +284,17 @@ impl Controller {
         if let (Some(name), Page::Group(c)) = (self.editing_name.take(), self.page) {
             cmds.push(UiCmd::Edit(Edit::Rename(c, name)));
         }
+    }
+
+    fn finish_app_id(&mut self, cmds: &mut Vec<UiCmd>) {
+        if let Some(id) = self.editing_app_id.take() {
+            cmds.push(UiCmd::Edit(Edit::SetDiscordApp(id)));
+        }
+    }
+
+    /// Whether typed keys go to a text field, so the app sends them here.
+    pub fn typing(&self) -> bool {
+        self.recording.is_none() && (self.editing_name.is_some() || self.editing_app_id.is_some())
     }
 
     fn parent(&self) -> Page {
@@ -372,6 +392,9 @@ impl Controller {
         if hit != Some(Hit::NameField) {
             self.finish_editing(cmds);
         }
+        if hit != Some(Hit::AppIdField) {
+            self.finish_app_id(cmds);
+        }
         if hit != Some(Hit::DeleteGroup) {
             self.confirm_delete = false;
         }
@@ -436,6 +459,9 @@ impl Controller {
             (Hit::FollowHeadphonesSwitch, Some(Screen::Settings(v))) => {
                 Some(Edit::SetFollowHeadphones(!v.follow_headphones))
             }
+            (Hit::DiscordSwitch, Some(Screen::Settings(v))) => {
+                Some(Edit::SetDiscord(!v.discord.on))
+            }
             (Hit::StartSwitch, Some(Screen::Group(g))) => {
                 let Page::Group(index) = self.page else {
                     return None;
@@ -465,6 +491,7 @@ impl Controller {
                 self.go(self.picker_from, cmds);
             }
             (Hit::NameField, _) => self.start_editing_name(cmds),
+            (Hit::AppIdField, _) => self.start_editing_app_id(cmds),
             (Hit::RemoveApp(j), Page::Group(g)) => cmds.push(UiCmd::Edit(Edit::RemoveApp(g, j))),
             (Hit::AddApp, Page::Group(g)) => cmds.push(UiCmd::AddAppMenu(g)),
             (Hit::KeyChip(kind), _) => self.toggle_recording(kind, cmds),
@@ -472,6 +499,16 @@ impl Controller {
             (Hit::Card(_), _) => cmds.push(UiCmd::Refresh),
             _ => {}
         }
+    }
+
+    fn start_editing_app_id(&mut self, cmds: &mut Vec<UiCmd>) {
+        if self.editing_app_id.is_none() {
+            if let Some(Screen::Settings(v)) = &self.screen {
+                let saved = v.discord.field.as_ref().map(|f| f.text.clone());
+                self.editing_app_id = Some(saved.unwrap_or_default());
+            }
+        }
+        cmds.push(UiCmd::Refresh);
     }
 
     fn start_editing_name(&mut self, cmds: &mut Vec<UiCmd>) {
@@ -562,6 +599,8 @@ impl Controller {
             self.record_key(kind, vk, mods, &mut out.cmds);
         } else if self.editing_name.is_some() {
             self.edit_name_key(vk, &mut out.cmds);
+        } else if self.editing_app_id.is_some() {
+            self.app_id_key(vk, mods, &mut out.cmds);
         } else if vk == VK_ESCAPE {
             self.escape(&mut out);
         } else {
@@ -637,6 +676,39 @@ impl Controller {
         cmds.push(UiCmd::Refresh);
     }
 
+    /// While typing an Application ID: Enter saves, Esc cancels, Backspace
+    /// deletes, and Ctrl+V pastes.
+    fn app_id_key(&mut self, vk: u32, mods: u32, cmds: &mut Vec<UiCmd>) {
+        match vk {
+            VK_RETURN => self.finish_app_id(cmds),
+            VK_ESCAPE => self.editing_app_id = None,
+            VK_BACK => {
+                if let Some(id) = &mut self.editing_app_id {
+                    id.pop();
+                }
+            }
+            VK_V if mods & crate::core::hotkey::MOD_CONTROL != 0 => {
+                cmds.push(UiCmd::Paste);
+                return;
+            }
+            _ => return,
+        }
+        cmds.push(UiCmd::Refresh);
+    }
+
+    /// Text from the clipboard, for the field being typed in. An
+    /// Application ID keeps only its digits, so a pasted line with spaces
+    /// or a label still works.
+    pub fn paste(&mut self, text: &str) -> Out {
+        let mut out = Out::default();
+        if let Some(id) = &mut self.editing_app_id {
+            id.extend(text.chars().filter(char::is_ascii_digit));
+            id.truncate(MAX_APP_ID);
+            out.cmds.push(UiCmd::Refresh);
+        }
+        out
+    }
+
     /// Esc closes the window from the mixer, and goes back from anywhere else.
     fn escape(&mut self, out: &mut Out) {
         if self.page == Page::Mixer {
@@ -647,9 +719,17 @@ impl Controller {
         }
     }
 
-    /// Typed text, for the group name.
+    /// Typed text, for the group name or the Application ID.
     pub fn char(&mut self, c: char) -> Out {
         let mut out = Out::default();
+        if let Some(id) = &mut self.editing_app_id {
+            out.handled = true;
+            if c.is_ascii_digit() && id.len() < MAX_APP_ID {
+                id.push(c);
+                out.cmds.push(UiCmd::Refresh);
+            }
+            return out;
+        }
         if let Some(n) = &mut self.editing_name {
             out.handled = true;
             if !c.is_control() && n.chars().count() < 32 && c != ';' {
@@ -1028,5 +1108,65 @@ mod tests {
             out.cmds[0],
             UiCmd::Edit(Edit::SetStartLevel(1, Some(_)))
         ));
+    }
+
+    fn settings_with_app_id_box(saved: &str) -> Screen {
+        Screen::Settings(SettingsView {
+            output: "Headphones".into(),
+            mirror_device: None,
+            follow_headphones: false,
+            start_at_login: false,
+            startup_title: "Start with Windows".into(),
+            popup: true,
+            version: String::new(),
+            message: None,
+            updates: UpdatesView {
+                auto: true,
+                status: String::new(),
+                action: None,
+                error: false,
+            },
+            discord: DiscordView {
+                on: true,
+                title: "Connect Discord".into(),
+                text: String::new(),
+                hint: None,
+                connected: false,
+                error: false,
+                field: Some(AppIdField {
+                    text: saved.into(),
+                    editing: false,
+                }),
+            },
+        })
+    }
+
+    #[test]
+    fn an_application_id_is_typed_or_pasted_and_saved() {
+        let mut c = ctl(settings_with_app_id_box("12"), Page::Settings);
+        let (x, y) = center_of(&c, Hit::AppIdField);
+        c.mouse_down(x, y);
+        assert_eq!(c.editing_app_id.as_deref(), Some("12"));
+        assert!(c.typing());
+        c.char('3');
+        c.char('x');
+        assert_eq!(c.editing_app_id.as_deref(), Some("123"), "only digits");
+        let out = c.key(0x56, crate::core::hotkey::MOD_CONTROL);
+        assert_eq!(out.cmds, vec![UiCmd::Paste]);
+        c.paste(" Application ID: 4567\n");
+        assert_eq!(c.editing_app_id.as_deref(), Some("1234567"));
+        let out = c.key(VK_RETURN, 0);
+        assert!(out
+            .cmds
+            .contains(&UiCmd::Edit(Edit::SetDiscordApp("1234567".into()))));
+        assert!(!c.typing());
+    }
+
+    #[test]
+    fn the_discord_switch_flips() {
+        let mut c = ctl(settings_with_app_id_box(""), Page::Settings);
+        let (x, y) = center_of(&c, Hit::DiscordSwitch);
+        let out = c.mouse_down(x, y);
+        assert!(out.cmds.contains(&UiCmd::Edit(Edit::SetDiscord(false))));
     }
 }

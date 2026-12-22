@@ -45,6 +45,11 @@ pub enum Edit {
     /// Dual output's second device, by name.
     SetMirrorDevice(String),
     SetFollowHeadphones(bool),
+    /// The Discord music bot switch in Settings.
+    SetDiscord(bool),
+    /// Your own Discord app's Application ID; empty goes back to the one
+    /// built in. Turns the switch on.
+    SetDiscordApp(String),
 }
 
 impl Edit {
@@ -62,7 +67,9 @@ impl Edit {
             | Edit::SetPopup(_)
             | Edit::SetAutoUpdate(_)
             | Edit::SetMirrorDevice(_)
-            | Edit::SetFollowHeadphones(_) => None,
+            | Edit::SetFollowHeadphones(_)
+            | Edit::SetDiscord(_)
+            | Edit::SetDiscordApp(_) => None,
         }
     }
 }
@@ -246,6 +253,19 @@ impl Config {
                 self.follow_headphones = on;
                 Ok(None)
             }
+            Edit::SetDiscord(on) => {
+                self.discord.on = on;
+                Ok(None)
+            }
+            Edit::SetDiscordApp(id) => {
+                let id = id.trim();
+                if !id.bytes().all(|b| b.is_ascii_digit()) || id.len() > 25 {
+                    return Err("An Application ID is only digits. Copy it from General Information in the Discord Developer Portal.".into());
+                }
+                self.discord.client_id = id.to_string();
+                self.discord.on = true;
+                Ok(None)
+            }
         }
     }
 
@@ -400,12 +420,13 @@ impl Config {
         if !self.updates.repo.is_empty() {
             o.push_str(&format!("repo = {}\n", q(&self.updates.repo)));
         }
-        if self.discord.enabled() {
-            o.push_str(&format!(
-                "\n[discord]\nclient_id = {}\n",
-                q(&self.discord.client_id)
-            ));
-            if self.discord.redirect != DISCORD_REDIRECT {
+        let d = &self.discord;
+        if d.on || !d.client_id.is_empty() || d.redirect != DISCORD_REDIRECT {
+            o.push_str(&format!("\n[discord]\nenabled = {}\n", d.on));
+            if !d.client_id.is_empty() {
+                o.push_str(&format!("client_id = {}\n", q(&d.client_id)));
+            }
+            if d.redirect != DISCORD_REDIRECT {
                 o.push_str(&format!("redirect = {}\n", q(&self.discord.redirect)));
             }
         }
@@ -491,6 +512,21 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_discord_app_saves_and_checks_its_id() {
+        let mut c = cfg();
+        c.apply(Edit::SetDiscordApp(" 1452 ".into())).unwrap();
+        assert!(c.discord.on);
+        assert_eq!(c.discord.client_id, "1452");
+        assert!(c.apply(Edit::SetDiscordApp("abc".into())).is_err());
+        c.apply(Edit::SetDiscord(false)).unwrap();
+        let back = Config::parse(&c.to_toml()).unwrap();
+        same(&c, &back);
+        assert!(!back.discord.on);
+        c.apply(Edit::SetDiscordApp(String::new())).unwrap();
+        assert!(c.discord.uses_built_in_app());
+    }
+
     fn same(a: &Config, b: &Config) {
         assert_eq!(a.groups, b.groups);
         assert_eq!(a.mirror, b.mirror);
@@ -502,6 +538,7 @@ mod tests {
             (b.step, b.osd, b.start_at_login)
         );
         assert_eq!(a.updates, b.updates);
+        assert_eq!(a.discord, b.discord);
         let mut ka: Vec<_> = a
             .bindings
             .iter()

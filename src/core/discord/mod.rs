@@ -20,11 +20,11 @@ mod wire;
 
 pub use signin::{read_secret, SECRET_FILE, TOKEN_FILE};
 
-use crate::core::config::DiscordConfig;
+use crate::core::config::{DiscordConfig, BUILT_IN_DISCORD_APP};
 use crate::core::mixer::{SessionInfo, DISCORD_PREFIX};
 use crate::core::screens::Playing;
 use crate::core::update::Request;
-use crate::core::view::DiscordView;
+use crate::core::view::{AppIdField, DiscordView};
 use serde_json::{json, Value};
 use signin::{
     load_tokens, now_secs, pkce, save_tokens, token_request, tokens_from, Tokens, SCOPES,
@@ -127,18 +127,51 @@ pub fn members_of(channel: &Value, me: &str) -> Vec<Member> {
 /// Why the connection to Discord ended or didn't start.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Problem {
-    /// Discord isn't running, or the connection broke. Tried again later.
+    /// Discord isn't open. Tried again later, quietly.
+    NotRunning,
+    /// The connection broke. Tried again later, quietly.
     Lost(String),
-    /// Discord refused: a wrong Application ID, the approval turned down, or
-    /// the sign-in not accepted. Not tried again until the settings change,
-    /// so the approval prompt doesn't keep popping up.
-    Refused(String),
+    /// Discord said no. Not tried again until you turn the switch off and
+    /// on (or reload the settings), so its prompt never keeps popping up.
+    Refused(Refusal),
+}
+
+/// The ways Discord can say no.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Refusal {
+    /// This Discord account may not use the app: it isn't one of the app's
+    /// testers, or the app's id is wrong. Discord's own words are kept.
+    NotAllowed(String),
+    /// You turned Fader down in Discord's prompt.
+    Declined,
+    /// Discord's prompt closed without an answer.
+    Unanswered,
+    /// Discord approved, but the sign-in didn't go through.
+    SignIn(String),
+}
+
+impl Refusal {
+    /// What Discord said when it turned the approval down.
+    pub fn from_approval(message: &str) -> Refusal {
+        let m = message.to_lowercase();
+        let said_no = ["denied", "cancel", "closed", "reject"]
+            .iter()
+            .any(|w| m.contains(w));
+        if said_no {
+            Refusal::Declined
+        } else {
+            Refusal::NotAllowed(message.to_string())
+        }
+    }
 }
 
 /// What the background thread needs to know, from the settings.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LinkSettings {
     pub client_id: String,
+    /// The app Fader came with, rather than your own: a no from Discord
+    /// then just means connecting your own, so it gets no popup.
+    pub built_in: bool,
     pub redirect: String,
     /// The folder the settings live in, where the sign-in is kept.
     pub dir: PathBuf,
@@ -155,10 +188,12 @@ pub enum Status {
     Approving,
     /// Connected, showing the people in your voice channel.
     Connected,
-    /// Trying again later; the reason is in the log.
-    Waiting(String),
-    /// Stopped until the settings change.
-    Stopped(String),
+    /// Discord isn't open; Fader connects when it is.
+    NotRunning,
+    /// The connection broke; Fader is trying again.
+    Reconnecting,
+    /// Discord said no; stopped until you turn it off and on.
+    Stopped(Refusal),
 }
 
 impl Status {
@@ -166,11 +201,36 @@ impl Status {
     pub fn text(&self) -> String {
         match self {
             Status::Connecting => "Connecting to Discord".into(),
-            Status::Approving => "Approve Fader in Discord".into(),
+            Status::Approving => "Approve Fader in the Discord window".into(),
             Status::Connected => "Connected".into(),
-            Status::Waiting(_) => "Waiting for Discord to open".into(),
-            Status::Stopped(why) => why.clone(),
+            Status::NotRunning => "Open Discord and Fader connects".into(),
+            Status::Reconnecting => "Lost Discord for a moment, reconnecting".into(),
+            Status::Stopped(Refusal::NotAllowed(_)) => {
+                "Discord didn't let this account use the app".into()
+            }
+            Status::Stopped(Refusal::Declined) => "You said no in Discord".into(),
+            Status::Stopped(Refusal::Unanswered) => "Discord's prompt went unanswered".into(),
+            Status::Stopped(Refusal::SignIn(_)) => "Discord didn't finish signing in".into(),
         }
+    }
+
+    /// What to do next, under the card, when your own app was turned down.
+    /// (With the app built in, a no just asks for your own app instead.)
+    pub fn hint(&self) -> Option<String> {
+        let again = "Turn the switch off and on to try again.";
+        let Status::Stopped(refusal) = self else {
+            return None;
+        };
+        Some(match refusal {
+            Refusal::NotAllowed(_) => format!("Check the Application ID, and in the Developer Portal add your account under App Testers. {again}"),
+            Refusal::Declined | Refusal::Unanswered => "Turn the switch off and on to be asked again.".into(),
+            Refusal::SignIn(why) => format!("{why} {again}"),
+        })
+    }
+
+    /// Whether this is a no from Discord, which waits for you.
+    pub fn stopped(&self) -> bool {
+        matches!(self, Status::Stopped(_))
     }
 }
 
@@ -228,7 +288,8 @@ impl Link {
             .name("fader-discord".into())
             .spawn(move || worker.run());
         if let Err(e) = started {
-            lock(&shared).status = Status::Stopped(format!("Couldn't start: {e}"));
+            lock(&shared).status =
+                Status::Stopped(Refusal::SignIn(format!("Couldn't start: {e}.")));
         }
         Link {
             settings,
@@ -290,7 +351,8 @@ impl Discord {
     /// stopped (you turned Fader down in Discord, say), as a reload does.
     pub fn sync(&mut self, config: &DiscordConfig, settings_file: &Path, http: Http, again: bool) {
         let wanted = config.enabled().then(|| LinkSettings {
-            client_id: config.client_id.clone(),
+            client_id: config.app_id().to_string(),
+            built_in: config.uses_built_in_app(),
             redirect: config.redirect.clone(),
             dir: settings_file
                 .parent()
@@ -298,7 +360,7 @@ impl Discord {
                 .unwrap_or_default(),
         });
         let current = self.link.as_ref().map(|l| &l.settings);
-        let stopped = matches!(self.status(), Some(Status::Stopped(_)));
+        let stopped = self.status().is_some_and(|s| s.stopped());
         if current != wanted.as_ref() || (again && stopped) {
             self.link = wanted.map(|s| Link::start(s, http, connect));
         }
@@ -308,20 +370,53 @@ impl Discord {
         self.link.as_ref().map(Link::status)
     }
 
-    /// The Settings page's line about Discord, while it's set up.
-    pub fn notice(&self) -> Option<DiscordView> {
-        let status = self.status()?;
-        let text = match (&status, self.members().len()) {
+    /// The Settings page's Discord row: the switch, where it stands and,
+    /// when an app of your own is used or needed, its Application ID.
+    /// `draft` is the ID while it's being typed.
+    pub fn view(&self, config: &DiscordConfig, draft: Option<&str>) -> DiscordView {
+        let status = self.status();
+        let needs_app = config.uses_built_in_app()
+            && (BUILT_IN_DISCORD_APP.is_empty()
+                || matches!(status, Some(Status::Stopped(Refusal::NotAllowed(_)))));
+        let field = (config.on && (needs_app || !config.uses_built_in_app())).then(|| AppIdField {
+            text: draft.unwrap_or(&config.client_id).to_string(),
+            editing: draft.is_some(),
+        });
+        let mut view = DiscordView {
+            on: config.on,
+            title: "Discord music bot".into(),
+            text: "Turn people in your voice channel up and down".into(),
+            hint: None,
+            connected: false,
+            error: false,
+            field,
+        };
+        if !config.on {
+            return view;
+        }
+        // Without an app that lets you in, connecting your own is simply the
+        // next step, not an error.
+        if needs_app {
+            view.title = "Connect Discord".into();
+            view.text = "Paste your Discord app's Application ID".into();
+            view.hint = Some(
+                "SETUP.md (A Discord music bot) shows how to make an app in a few minutes. Everything else in Fader works without it.".into(),
+            );
+            return view;
+        }
+        let Some(status) = status else {
+            return view;
+        };
+        view.text = match (&status, self.members().len()) {
             (Status::Connected, 0) => "Connected. Join a voice channel to see who's in it.".into(),
             (Status::Connected, 1) => "Connected, with 1 other person in your voice channel".into(),
             (Status::Connected, n) => format!("Connected, with {n} others in your voice channel"),
             _ => status.text(),
         };
-        Some(DiscordView {
-            text,
-            connected: status == Status::Connected,
-            error: matches!(status, Status::Stopped(_)),
-        })
+        view.hint = status.hint();
+        view.connected = status == Status::Connected;
+        view.error = status.stopped();
+        view
     }
 
     /// The people in your voice channel now.
@@ -370,12 +465,29 @@ impl Worker {
         loop {
             match self.session(&mut retry) {
                 Ended::Quit => return,
-                Ended::Problem(Problem::Refused(why)) => {
-                    self.log(format!("Discord: {why}"));
-                    self.news(why.clone());
-                    self.set_status(Status::Stopped(why));
+                Ended::Problem(Problem::Refused(refusal)) => {
+                    self.log(format!("Discord said no: {refusal:?}"));
+                    lock(&self.shared).members.clear();
+                    let status = Status::Stopped(refusal);
+                    // One popup for a no you didn't give yourself.
+                    let quiet = matches!(
+                        status,
+                        Status::Stopped(Refusal::Declined | Refusal::Unanswered)
+                    ) || (self.settings.built_in
+                        && matches!(status, Status::Stopped(Refusal::NotAllowed(_))));
+                    if !quiet {
+                        self.news(format!(
+                            "{}. Fader's Settings say what to do.",
+                            status.text()
+                        ));
+                    }
+                    self.set_status(status);
                     self.wait_for_quit();
                     return;
+                }
+                Ended::Problem(Problem::NotRunning) => {
+                    lock(&self.shared).members.clear();
+                    self.set_status(Status::NotRunning);
                 }
                 Ended::Problem(Problem::Lost(why)) => {
                     if !said_waiting {
@@ -383,7 +495,7 @@ impl Worker {
                         said_waiting = true;
                     }
                     lock(&self.shared).members.clear();
-                    self.set_status(Status::Waiting(why));
+                    self.set_status(Status::Reconnecting);
                 }
             }
             match self.inbox.recv_timeout(retry) {
@@ -417,7 +529,7 @@ impl Worker {
     fn session(&self, retry: &mut Duration) -> Ended {
         let pipe = match (self.connect)() {
             Ok(p) => p,
-            Err(_) => return Ended::Problem(Problem::Lost("Discord isn't running".into())),
+            Err(_) => return Ended::Problem(Problem::NotRunning),
         };
         let mut rpc = match Rpc::handshake(pipe, &self.settings.client_id) {
             Ok(r) => r,
@@ -539,16 +651,9 @@ impl Worker {
                 .unwrap_or_default()
                 .to_string(),
             Err(CallError::Discord(e)) => {
-                return Err(Problem::Refused(format!(
-                    "Discord didn't let Fader in ({}). Reload the settings to ask again.",
-                    e.message
-                )))
+                return Err(Problem::Refused(Refusal::from_approval(&e.message)))
             }
-            Err(CallError::Io(e)) => {
-                return Err(Problem::Refused(format!(
-                    "Discord's approval didn't finish ({e}). Reload the settings to ask again."
-                )))
-            }
+            Err(CallError::Io(_)) => return Err(Problem::Refused(Refusal::Unanswered)),
         };
         let request = token_request(
             &self.settings,
@@ -560,15 +665,16 @@ impl Worker {
                 ("code_verifier", &verifier),
             ],
         );
-        let tokens = tokens_from((self.http)(&request)).map_err(Problem::Refused)?;
+        let tokens = tokens_from((self.http)(&request))
+            .map_err(|why| Problem::Refused(Refusal::SignIn(why)))?;
         if let Err(e) = save_tokens(&self.settings.dir, &tokens) {
             self.log(format!("Discord: couldn't keep the sign-in: {e}"));
         }
         let me = authenticate(rpc, &tokens.access).map_err(|e| match e {
-            CallError::Discord(e) => Problem::Refused(format!(
+            CallError::Discord(e) => Problem::Refused(Refusal::SignIn(format!(
                 "Discord didn't accept Fader's sign-in ({}).",
                 e.message
-            )),
+            ))),
             CallError::Io(e) => Problem::Lost(format!("Discord stopped answering: {e}")),
         })?;
         self.news("Fader is connected to Discord.".into());
@@ -604,6 +710,56 @@ mod tests {
         assert_eq!((m[0].level, m[0].muted), (0.5, true));
         assert_eq!((m[1].shown.as_str(), m[1].level), ("Sam", 1.0));
         assert!(members_of(&Value::Null, "1").is_empty());
+    }
+
+    #[test]
+    fn the_settings_row_asks_for_an_app_only_when_one_is_needed() {
+        let off = DiscordConfig::default();
+        let v = Discord::default().view(&off, None);
+        assert!(!v.on && v.field.is_none() && v.hint.is_none());
+
+        let own = DiscordConfig {
+            on: true,
+            client_id: "42".into(),
+            ..DiscordConfig::default()
+        };
+        let v = Discord::default().view(&own, Some("4"));
+        assert_eq!(
+            v.field.as_ref().map(|f| (f.text.as_str(), f.editing)),
+            Some(("4", true))
+        );
+
+        let built_in = DiscordConfig {
+            on: true,
+            ..DiscordConfig::default()
+        };
+        let v = Discord::default().view(&built_in, None);
+        if BUILT_IN_DISCORD_APP.is_empty() {
+            assert_eq!(v.title, "Connect Discord");
+            assert!(v.field.is_some() && !v.error);
+            let hint = v.hint.unwrap_or_default();
+            assert!(!hint.contains("tester"), "nothing about a tester list");
+        }
+    }
+
+    #[test]
+    fn a_no_from_discord_says_what_to_do() {
+        assert_eq!(
+            Refusal::from_approval("OAuth2 Error: access_denied"),
+            Refusal::Declined
+        );
+        assert!(matches!(
+            Refusal::from_approval("Not authorized"),
+            Refusal::NotAllowed(_)
+        ));
+        let declined = Status::Stopped(Refusal::Declined);
+        assert!(declined.stopped());
+        assert!(declined.hint().is_some_and(|h| h.contains("off and on")));
+        assert!(Status::Stopped(Refusal::NotAllowed("x".into()))
+            .hint()
+            .is_some_and(|h| h.contains("App Testers")));
+        assert_eq!(Status::NotRunning.hint(), None);
+        assert!(!Status::Reconnecting.stopped());
     }
 
     #[test]
@@ -675,6 +831,7 @@ mod tests {
         let link = Link::start(
             LinkSettings {
                 client_id: "123".into(),
+                built_in: false,
                 redirect: "http://localhost".into(),
                 dir: dir.clone(),
             },

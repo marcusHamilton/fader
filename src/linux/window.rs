@@ -202,8 +202,8 @@ impl UiWindow {
                 if let Some(vk) = vk_of(code) {
                     out = self.ctl.key(vk, self.mods());
                 }
-                // Typed text goes to the name field (Ctrl/Alt combos don't type).
-                let typing = self.ctl.editing_name.is_some() && self.ctl.recording.is_none();
+                // Typed text goes to a text field (Ctrl/Alt combos don't type).
+                let typing = self.ctl.typing();
                 if typing && !self.mods.control_key() && !self.mods.alt_key() {
                     if let Some(text) = &event.text {
                         for c in text.chars() {

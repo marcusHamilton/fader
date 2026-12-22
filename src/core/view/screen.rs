@@ -66,15 +66,28 @@ pub struct SettingsView {
     /// The result of the last export or import.
     pub message: Option<Notice>,
     pub updates: UpdatesView,
-    /// Where the link to Discord stands, once `[discord]` is set up.
-    pub discord: Option<DiscordView>,
+    /// The Discord music bot switch and where its link stands.
+    pub discord: DiscordView,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct DiscordView {
+    pub on: bool,
+    /// "Discord music bot", or "Connect Discord" while it needs an app.
+    pub title: String,
     pub text: String,
+    /// What to do next, under the card.
+    pub hint: Option<String>,
     pub connected: bool,
     pub error: bool,
+    /// The Application ID box, when you use your own app or need one.
+    pub field: Option<AppIdField>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct AppIdField {
+    pub text: String,
+    pub editing: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]

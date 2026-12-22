@@ -6,14 +6,17 @@ const ROW_H: f32 = 64.0;
 /// Room the switch takes at a row's right end.
 const SWITCH_ROOM: f32 = 90.0;
 
-pub(super) fn layout_settings(l: &mut Layout, v: &SettingsView, t: &Theme, ui: &Interaction) {
+pub(super) fn layout_settings(
+    l: &mut Layout,
+    v: &SettingsView,
+    t: &Theme,
+    ui: &Interaction,
+    me: &dyn Measure,
+) {
     let header = page_header(l, t, ui, "Settings");
     let y = header.bottom() + 10.0;
     let y = sound_card(l, v, t, ui, y) + GAP;
-    let y = match &v.discord {
-        Some(d) => discord_card(l, t, d, y) + GAP,
-        None => y,
-    };
+    let y = discord_card(l, &v.discord, t, ui, me, y) + GAP;
     let y = switches_card(l, v, t, ui, y) + GAP;
     let y = settings_file_card(l, t, ui, y) + GAP;
     let y = backup_card(l, v, t, ui, y);
@@ -216,28 +219,168 @@ fn updates_card(l: &mut Layout, u: &UpdatesView, t: &Theme, ui: &Interaction, y:
     card.bottom() + 6.0
 }
 
-/// Where the link to Discord stands, in one row with a status dot.
-/// Returns the card's bottom.
-fn discord_card(l: &mut Layout, t: &Theme, d: &DiscordView, y: f32) -> f32 {
-    let card = Rect::new(PAD, y, WIDTH - 2.0 * PAD, ROW_H);
+/// The Discord music bot: its switch with where the link stands, the
+/// Application ID box when your own app is used or needed, and what to do
+/// next under the card. Returns where the next card starts, less the gap.
+fn discord_card(
+    l: &mut Layout,
+    d: &DiscordView,
+    t: &Theme,
+    ui: &Interaction,
+    me: &dyn Measure,
+    y: f32,
+) -> f32 {
+    let rows = if d.field.is_some() { 2.0 } else { 1.0 };
+    let card = Rect::new(PAD, y, WIDTH - 2.0 * PAD, ROW_H * rows);
     card_box(l, t, card, t.card);
+    let first = Rect::new(card.x, card.y, card.w, ROW_H);
     let color = if d.error { DANGER } else { t.text2 };
-    title_and_detail(l, t, card, card.w - 50.0, ("Discord", &d.text), color);
-    let dot = if d.error {
-        DANGER
-    } else if d.connected {
-        CONNECTED
-    } else {
-        t.text2
-    };
-    l.prims.push(Prim::Circle {
-        cx: card.right() - 22.0,
-        cy: card.center_y(),
-        radius: 4.0,
-        fill: dot,
-        stroke: None,
+    title_and_detail(
+        l,
+        t,
+        first,
+        first.w - SWITCH_ROOM - 14.0,
+        (&d.title, &d.text),
+        color,
+    );
+    let switch_at = Rect::new(
+        first.right() - INSET - 42.0,
+        first.center_y() - 11.0,
+        42.0,
+        22.0,
+    );
+    toggle(
+        l,
+        t,
+        ui,
+        switch_at,
+        d.on,
+        group_color("", 0),
+        Hit::DiscordSwitch,
+    );
+    l.hits.push((first, Hit::DiscordSwitch));
+    if d.on && d.field.is_none() {
+        let dot = if d.error {
+            DANGER
+        } else if d.connected {
+            CONNECTED
+        } else {
+            t.text2
+        };
+        l.prims.push(Prim::Circle {
+            cx: switch_at.x - 14.0,
+            cy: first.center_y(),
+            radius: 4.0,
+            fill: dot,
+            stroke: None,
+        });
+    }
+    if let Some(field) = &d.field {
+        let row = Rect::new(card.x, card.y + ROW_H, card.w, ROW_H);
+        divider(l, t, row);
+        app_id_field(l, field, t, ui, me, row);
+    }
+    let mut y = card.bottom();
+    if let Some(hint) = &d.hint {
+        y += 4.0;
+        for line in wrap(me, hint, SMALL, WIDTH - 2.0 * PAD - 8.0) {
+            l.prims.push(Prim::Text {
+                r: Rect::new(PAD + 4.0, y, WIDTH - 2.0 * PAD - 8.0, 18.0),
+                text: line,
+                size: SMALL,
+                bold: false,
+                color: t.text2,
+                align: Align::Left,
+            });
+            y += 18.0;
+        }
+    }
+    y
+}
+
+/// The box for typing or pasting a Discord Application ID.
+fn app_id_field(
+    l: &mut Layout,
+    f: &AppIdField,
+    t: &Theme,
+    ui: &Interaction,
+    me: &dyn Measure,
+    row: Rect,
+) {
+    let accent = group_color("", 0);
+    l.prims.push(Prim::Text {
+        r: Rect::new(row.x + INSET, row.y, 110.0, row.h),
+        text: "Application ID".into(),
+        size: BODY,
+        bold: false,
+        color: t.text,
+        align: Align::Left,
     });
-    card.bottom()
+    let field = Rect::new(
+        row.x + 130.0,
+        row.y + 12.0,
+        row.w - 130.0 - INSET,
+        row.h - 24.0,
+    );
+    l.prims.push(Prim::Rect {
+        r: field,
+        radius: R_CTRL,
+        fill: t.control,
+        stroke: Some(if f.editing {
+            t.strong(accent)
+        } else {
+            t.border
+        }),
+    });
+    if ui.hover == Some(Hit::AppIdField) && !f.editing {
+        hover_fill(l, t, field, R_CTRL);
+    }
+    let text_x = field.x + 10.0;
+    let (text, color) = if f.text.is_empty() && !f.editing {
+        ("Paste it here".to_string(), t.text2)
+    } else {
+        (f.text.clone(), t.text)
+    };
+    l.prims.push(Prim::Text {
+        r: Rect::new(text_x, field.y, field.w - 20.0, field.h),
+        text,
+        size: BODY,
+        bold: false,
+        color,
+        align: Align::Left,
+    });
+    if f.editing {
+        let caret_x = (text_x + me.width(&f.text, BODY, false) + 1.0).min(field.right() - 10.0);
+        l.prims.push(Prim::Caret {
+            x: caret_x,
+            y: field.y + 7.0,
+            h: field.h - 14.0,
+            color: t.strong(accent),
+        });
+    }
+    l.hits.push((field, Hit::AppIdField));
+}
+
+/// `text` broken into lines no wider than `width`, at spaces.
+fn wrap(me: &dyn Measure, text: &str, size: f32, width: f32) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    for word in text.split_whitespace() {
+        let next = if line.is_empty() {
+            word.to_string()
+        } else {
+            format!("{line} {word}")
+        };
+        if !line.is_empty() && me.width(&next, size, false) > width {
+            lines.push(std::mem::replace(&mut line, word.to_string()));
+        } else {
+            line = next;
+        }
+    }
+    if !line.is_empty() {
+        lines.push(line);
+    }
+    lines
 }
 
 /// A row with a title, a detail line and a switch; the whole row flips it.

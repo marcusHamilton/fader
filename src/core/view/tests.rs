@@ -229,11 +229,15 @@ fn every_settings_row_works_from_anywhere_on_it() {
             action: Some("Check now".into()),
             error: false,
         },
-        discord: Some(DiscordView {
-            text: "Connected".into(),
+        discord: DiscordView {
+            on: true,
+            title: "Discord music bot".into(),
+            text: "Connected, with 2 others in your voice channel".into(),
+            hint: None,
             connected: true,
             error: false,
-        }),
+            field: None,
+        },
     };
     let l = lay(&Screen::Settings(v));
     assert!(l

@@ -234,7 +234,7 @@ impl Flyout {
             }
             // Alt+key while recording would otherwise make Windows beep.
             WM_SYSCHAR if self.ctl.recording.is_some() => done(Vec::new()),
-            WM_CHAR if self.ctl.editing_name.is_some() => self.on_char(wp),
+            WM_CHAR if self.ctl.typing() => self.on_char(wp),
             _ => (None, Vec::new()),
         }
     }
