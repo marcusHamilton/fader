@@ -6,7 +6,7 @@
 // COM method names keep their Windows spelling.
 #![allow(non_snake_case)]
 
-use crate::core::devices::per_app_device_id;
+use crate::core::devices::{endpoint_from_per_app_id, per_app_device_id};
 use std::ffi::c_void;
 use windows::core::{IUnknown, Result, HRESULT, HSTRING};
 use windows::Win32::Media::Audio::{
@@ -108,6 +108,33 @@ impl PerAppRouting {
             set.ok()?;
         }
         Ok(())
+    }
+}
+
+impl PerAppRouting {
+    /// The device Windows sends process `pid`'s sound to, when its
+    /// per-app output is set; `None` when it plays on the default.
+    pub fn get(&self, pid: u32) -> Option<String> {
+        [eConsole, eCommunications]
+            .into_iter()
+            .find_map(|role| self.get_for(pid, role))
+    }
+
+    fn get_for(&self, pid: u32, role: ERole) -> Option<String> {
+        let mut raw: *mut c_void = std::ptr::null_mut();
+        // SAFETY: the method sits at the slot declared above for both
+        // interface versions and writes one HSTRING handle (or null) to `raw`.
+        let got = unsafe {
+            match &self.0 {
+                Factory::New(f) => f.GetPersistedDefaultAudioEndpoint(pid, eRender, role, &mut raw),
+                Factory::Old(f) => f.GetPersistedDefaultAudioEndpoint(pid, eRender, role, &mut raw),
+            }
+        };
+        got.ok().ok()?;
+        // SAFETY: HSTRING is `repr(transparent)` over a single pointer and
+        // null is the empty string; the handle is now owned and freed here.
+        let device = unsafe { std::mem::transmute::<*mut c_void, HSTRING>(raw) };
+        endpoint_from_per_app_id(&device.to_string_lossy()).map(str::to_string)
     }
 }
 

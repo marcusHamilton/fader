@@ -7,7 +7,7 @@ commands, so here is exactly what it trusts and why.
 
 - **Audio settings only.** It changes per-app volume and mute the same way the
   Windows volume mixer or `pactl` does, and on Windows can set an app's output
-  device. It never reads or records audio, except that dual output on Windows
+  device and the default output for games, media and calls. It never reads or records audio, except that dual output on Windows
   copies what's playing to the second device in memory.
 - **Headsets.** With Follow headphones on, Fader asks the dongle of a headset
   it knows (the Arctis Nova 5) whether the headset is on. That one status
@@ -57,7 +57,9 @@ only to `api.github.com`, and should be a fine-grained token with
 Off until you turn on the Discord music bot switch. Then Fader talks to the
 Discord app on this computer over its local connection (a named pipe on
 Windows, a socket on Linux) and asks only to read your voice channel and set
-per-user volumes, through the Discord app it comes with or your own. Signing
+per-user volumes and Discord's voice output device, through the Discord app
+it comes with or your own. It reads Discord's voice settings only to see
+which output device Discord uses, and changes only that. Signing
 in uses PKCE, so no client secret is needed; the
 token Discord gives back is sent only to `discord.com` and kept in
 `discord-token` beside the settings, readable only by you, never in

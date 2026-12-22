@@ -18,6 +18,7 @@
 mod curve;
 mod groups;
 mod members;
+mod output;
 mod signin;
 mod status;
 #[cfg(test)]
@@ -28,12 +29,14 @@ mod worker;
 pub use curve::*;
 pub use groups::CatchUp;
 pub use members::*;
+pub use output::{next_output, OutputMove, VoiceOutput};
 pub use status::*;
 use worker::Worker;
 
 pub use signin::{read_secret, SECRET_FILE, TOKEN_FILE};
 
 use crate::core::config::{DiscordConfig, BUILT_IN_DISCORD_APP};
+use crate::core::devices::DeviceInfo;
 use crate::core::update::Request;
 use crate::core::view::{AppIdField, DiscordView};
 use serde_json::{json, Value};
@@ -96,6 +99,8 @@ struct Change {
 
 enum Order {
     Set(Change),
+    /// The main output is now this device: Discord's voice follows it.
+    Main(DeviceInfo),
     Quit,
 }
 
@@ -189,6 +194,13 @@ impl Link {
     }
 }
 
+impl Link {
+    /// Tells the link which device is the main output now.
+    fn main_output(&self, main: DeviceInfo) {
+        let _ = self.orders.send(Order::Main(main));
+    }
+}
+
 impl Drop for Link {
     fn drop(&mut self) {
         // The thread may be mid-call; it sees this as soon as it's free.
@@ -201,6 +213,8 @@ impl Drop for Link {
 #[derive(Default)]
 pub struct Discord {
     link: Option<Link>,
+    /// The main output, as last told: a new link is told it too.
+    main: Option<DeviceInfo>,
 }
 
 impl Discord {
@@ -220,7 +234,22 @@ impl Discord {
         let stopped = self.status().is_some_and(|s| s.stopped());
         if current != wanted.as_ref() || (again && stopped) {
             self.link = wanted.map(|s| Link::start(s, http, connect));
+            if let (Some(link), Some(main)) = (&self.link, &self.main) {
+                link.main_output(main.clone());
+            }
         }
+    }
+
+    /// Keeps Discord's voice on the main output: call it with the main
+    /// output whenever it may have changed. Only a change is passed on.
+    pub fn follow_output(&mut self, main: Option<DeviceInfo>) {
+        if main == self.main {
+            return;
+        }
+        if let (Some(link), Some(m)) = (&self.link, &main) {
+            link.main_output(m.clone());
+        }
+        self.main = main;
     }
 
     pub fn status(&self) -> Option<Status> {

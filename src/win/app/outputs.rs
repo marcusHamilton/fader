@@ -216,6 +216,108 @@ impl App {
         Some(dev.name.clone())
     }
 
+    /// Makes the per-app output setting ready to use. False if this Windows
+    /// doesn't have it, which is logged once.
+    fn start_routing(&mut self) -> bool {
+        if self.routing.is_some() {
+            return true;
+        }
+        if self.routing_failed {
+            return false;
+        }
+        match PerAppRouting::new() {
+            Ok(r) => {
+                self.routing = Some(r);
+                true
+            }
+            Err(e) => {
+                log(format!(
+                    "Per-app output isn't available on this Windows: {e}"
+                ));
+                self.routing_failed = true;
+                false
+            }
+        }
+    }
+
+    /// Logs Windows' two output defaults when either changes, moves the
+    /// one for calls off a virtual mixer like Voicemeeter (left over from
+    /// before Fader, or taken back at boot), and tells Discord the main
+    /// output so its voice can follow.
+    pub(super) fn check_defaults(&mut self) {
+        let ids = audio::default_ids(&self.en);
+        if ids == self.default_ids {
+            return;
+        }
+        let found = audio::defaults(&self.en);
+        let name =
+            |d: &Option<DeviceInfo>| d.as_ref().map_or("none", |d| d.name.as_str()).to_string();
+        log(format!(
+            "Windows output: {}; for calls: {}",
+            name(&found.main),
+            name(&found.calls)
+        ));
+        if let (Some(main), Some(calls)) = (&found.main, &found.calls) {
+            if calls_stranded(Some(main), Some(calls)) {
+                match audio::set_calls_output(&main.id) {
+                    Ok(()) => log(format!(
+                        "Windows' output for calls was {}, a virtual mixer; it's now {}, the main output",
+                        calls.name, main.name
+                    )),
+                    Err(e) => log(format!(
+                        "Couldn't move Windows' output for calls off {}: {e}",
+                        calls.name
+                    )),
+                }
+            }
+        }
+        self.default_ids = audio::default_ids(&self.en);
+        self.discord.follow_output(found.main);
+    }
+
+    /// Looks once at each app's Windows per-app output (Settings > Sound >
+    /// Volume mixer). One sent to a virtual mixer like Voicemeeter, left
+    /// over from before Fader, plays on the main output again, unless a
+    /// `[[route]]` sends it somewhere; where Discord is sent is logged.
+    pub(super) fn check_app_outputs(&mut self, list: &[LiveSession]) {
+        let present: HashSet<u32> = list.iter().map(|s| s.info.pid).collect();
+        self.outputs_checked.retain(|p| present.contains(p));
+        let routes = &self.settings.config.routes;
+        let new: Vec<&LiveSession> = list
+            .iter()
+            .filter(|s| !s.info.system && !self.routed.contains_key(&s.info.pid))
+            .filter(|s| !routes.iter().any(|r| r.app == s.info.exe))
+            .filter(|s| self.outputs_checked.insert(s.info.pid))
+            .collect();
+        if new.is_empty() || !self.start_routing() {
+            return;
+        }
+        let Some(routing) = &self.routing else {
+            return;
+        };
+        for s in new {
+            let Some(id) = routing.get(s.info.pid) else {
+                continue;
+            };
+            let device = audio::device_name(&self.en, &id).unwrap_or(id);
+            let exe = &s.info.exe;
+            if is_virtual_mixer(&device) {
+                match routing.set(s.info.pid, None) {
+                    Ok(()) => log(format!(
+                        "Windows sent {exe} to {device}, a virtual mixer; it plays on the main output again"
+                    )),
+                    Err(e) => log(format!(
+                        "Couldn't give {exe} the main output back from {device}: {e}"
+                    )),
+                }
+            } else if exe.to_lowercase().starts_with("discord") {
+                log(format!(
+                    "Windows sends {exe} to {device} (Settings > Sound > Volume mixer), not the main output"
+                ));
+            }
+        }
+    }
+
     /// Gives back the Windows default to apps whose route was taken out.
     pub(super) fn unroute_removed(&mut self) {
         let keep: HashSet<String> = self
@@ -248,21 +350,11 @@ impl App {
             .filter(|s| self.ever_routed.contains(&s.info.exe))
             .filter(|s| !routes.iter().any(|r| r.app == s.info.exe))
             .collect();
-        if (routes.is_empty() && unroute.is_empty()) || self.routing_failed {
+        let nothing_to_do = routes.is_empty() && unroute.is_empty();
+        if nothing_to_do || !self.start_routing() {
             return;
         }
-        if self.routing.is_none() {
-            match PerAppRouting::new() {
-                Ok(r) => self.routing = Some(r),
-                Err(e) => {
-                    log(format!(
-                        "Per-app output isn't available on this Windows: {e}"
-                    ));
-                    self.routing_failed = true;
-                    return;
-                }
-            }
-        }
+        let routes = &self.settings.config.routes;
         let Some(routing) = &self.routing else {
             return;
         };

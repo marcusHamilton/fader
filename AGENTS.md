@@ -22,7 +22,8 @@ src/core/        platform-free logic, all of it tested
   drift.rs       the dual-output ring buffer and its clock correction
   devices.rs     picking a device by name; Follow headphones' choice of output
   headset/       asking headset dongles whether they're on; Follow headphones
-  discord/       the Discord link: curve, readings, sign-in, worker, groups
+  discord/       the Discord link: curve, readings, sign-in, worker, groups,
+                 and keeping its voice output on the main output
   view/          the window: layout primitives, widgets, one file per page
   controller/    what every click, drag, wheel and key does; the text boxes
   screens.rs     turning settings plus what's playing into screens

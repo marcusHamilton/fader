@@ -21,7 +21,9 @@ impl App {
         self.front_exe(&list);
         self.check_mirror();
         self.route_apps(&list);
+        self.check_app_outputs(&list);
         self.follow_headphones();
+        self.check_defaults();
         self.poll_discord(false);
     }
 

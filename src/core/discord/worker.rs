@@ -1,6 +1,7 @@
 //! The background thread: keeps the connection, reads the voice channel,
 //! carries out volume changes in order, and signs in.
 
+use super::output::MainOutputs;
 use super::*;
 
 /// Why a kept sign-in couldn't be renewed.
@@ -40,8 +41,9 @@ enum Ended {
 impl Worker {
     pub(super) fn run(self) {
         let mut retry = FIRST_RETRY;
+        let mut mains = MainOutputs::default();
         loop {
-            match self.session(&mut retry) {
+            match self.session(&mut retry, &mut mains) {
                 Ended::Quit => return,
                 Ended::Problem(Problem::Refused(refusal)) => {
                     self.log(format!("Discord said no: {refusal:?}"));
@@ -81,9 +83,15 @@ impl Worker {
                     retry = (retry * 2).min(LAST_RETRY);
                 }
             }
-            match self.inbox.recv_timeout(retry) {
-                Ok(Order::Quit) | Err(mpsc::RecvTimeoutError::Disconnected) => return,
-                _ => {}
+            let until = Instant::now() + retry;
+            loop {
+                let wait = until.saturating_duration_since(Instant::now());
+                match self.inbox.recv_timeout(wait) {
+                    Ok(Order::Quit) | Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                    Ok(Order::Main(main)) => mains.is(main),
+                    Ok(Order::Set(_)) => {}
+                    Err(mpsc::RecvTimeoutError::Timeout) => break,
+                }
             }
         }
     }
@@ -108,7 +116,7 @@ impl Worker {
         lock(&self.shared).log.push(line);
     }
 
-    fn session(&self, retry: &mut Duration) -> Ended {
+    fn session(&self, retry: &mut Duration, mains: &mut MainOutputs) -> Ended {
         let pipe = match (self.connect)() {
             Ok(p) => p,
             Err(_) => return Ended::Problem(Problem::NotRunning),
@@ -124,6 +132,9 @@ impl Worker {
         *retry = FIRST_RETRY;
         self.set_status(Status::Connected);
         self.log("Discord: connected".into());
+        // Whether this Discord lets Fader read and set its voice output.
+        let mut voice_output = true;
+        mains.unseen = true;
         let mut next_read = Instant::now();
         // Whether this Discord turned down an exact volume, so only whole
         // ones are sent from then on.
@@ -149,13 +160,23 @@ impl Worker {
                 }
                 next_read = Instant::now() + POLL;
             }
+            if mains.unseen && voice_output {
+                match self.follow_main_output(&mut rpc, mains) {
+                    Ok(works) => voice_output = works,
+                    Err(e) => return Ended::Problem(e.lost("Moving Discord's voice output")),
+                }
+            }
             let wait = next_read.saturating_duration_since(Instant::now());
             let first = match self.inbox.recv_timeout(wait) {
                 Ok(Order::Quit) | Err(mpsc::RecvTimeoutError::Disconnected) => return Ended::Quit,
-                Ok(Order::Set(change)) => change,
+                Ok(Order::Set(change)) => Some(change),
+                Ok(Order::Main(main)) => {
+                    mains.is(main);
+                    None
+                }
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
             };
-            let Some(changes) = self.latest_changes(first) else {
+            let Some(changes) = self.latest_changes(first, mains) else {
                 return Ended::Quit;
             };
             for c in changes {
@@ -163,6 +184,87 @@ impl Worker {
                     return Ended::Problem(e.lost("Setting a volume"));
                 }
             }
+        }
+    }
+
+    /// Moves Discord's voice to the main output when it was left behind on
+    /// an earlier one or on a virtual mixer, and logs where it plays.
+    /// Returns whether Discord lets Fader do this; a no isn't asked again
+    /// until the next connection.
+    fn follow_main_output(
+        &self,
+        rpc: &mut Rpc,
+        mains: &mut MainOutputs,
+    ) -> Result<bool, CallError> {
+        mains.unseen = false;
+        let settings = match rpc.call("GET_VOICE_SETTINGS", json!({})) {
+            Ok(s) => s,
+            Err(CallError::Discord(e)) => {
+                self.log(format!(
+                    "Discord: couldn't read its voice output ({}), so it isn't moved with the main output",
+                    e.message
+                ));
+                return Ok(false);
+            }
+            Err(e) => return Err(e),
+        };
+        let Some(voice) = VoiceOutput::from_settings(&settings) else {
+            self.log("Discord: its voice settings have no output device".into());
+            return Ok(false);
+        };
+        let Some(main) = &mains.now else {
+            self.log(format!(
+                "Discord: its voice output is {}",
+                voice.current_name()
+            ));
+            return Ok(true);
+        };
+        let to = match next_output(&voice, main, &mains.before) {
+            OutputMove::OnDefault => {
+                self.log(format!(
+                    "Discord: its voice output is Default, which plays on the main output ({})",
+                    main.name
+                ));
+                return Ok(true);
+            }
+            OutputMove::AlreadyThere => {
+                self.log(format!(
+                    "Discord: its voice output is {}",
+                    voice.current_name()
+                ));
+                return Ok(true);
+            }
+            OutputMove::ChosenInDiscord => {
+                self.log(format!(
+                    "Discord: its voice output stays on {}, chosen in Discord; the main output is {}. Discord offers: {}",
+                    voice.current_name(),
+                    main.name,
+                    voice.offered()
+                ));
+                return Ok(true);
+            }
+            OutputMove::To(to) => to,
+        };
+        let set = json!({ "output": { "device_id": to.id } });
+        match rpc.call("SET_VOICE_SETTINGS", set) {
+            Ok(_) => {
+                self.log(format!(
+                    "Discord: its voice output moved from {} to {}, following the main output",
+                    voice.current_name(),
+                    to.name
+                ));
+                Ok(true)
+            }
+            Err(CallError::Discord(e)) => {
+                self.log(format!(
+                    "Discord: couldn't move its voice output from {} to {} ({})",
+                    voice.current_name(),
+                    to.name,
+                    e.message
+                ));
+                Ok(false)
+            }
+            Err(e) => Err(e),
         }
     }
 
@@ -210,12 +312,18 @@ impl Worker {
 
     /// `first` and every change waiting behind it, keeping only the last
     /// one for each person, so a slider drag sends one volume, not fifty.
-    /// `None` if Fader is quitting.
-    fn latest_changes(&self, first: Change) -> Option<Vec<Change>> {
-        let mut changes = vec![first];
+    /// A new main output waiting among them is noted. `None` if Fader is
+    /// quitting.
+    fn latest_changes(
+        &self,
+        first: Option<Change>,
+        mains: &mut MainOutputs,
+    ) -> Option<Vec<Change>> {
+        let mut changes: Vec<Change> = first.into_iter().collect();
         while let Ok(order) = self.inbox.try_recv() {
             match order {
                 Order::Quit => return None,
+                Order::Main(main) => mains.is(main),
                 Order::Set(c) => match changes.iter_mut().find(|old| old.id == c.id) {
                     Some(old) => *old = c,
                     None => changes.push(c),

@@ -2,6 +2,7 @@
 //! session against a stand-in Discord.
 
 use super::members::CATCH_UP;
+use super::output::MainOutputs;
 #[cfg(unix)]
 use super::wire::{encode, read_frame, OP_FRAME, OP_HANDSHAKE};
 use super::worker::offline;
@@ -356,6 +357,8 @@ fn the_link_signs_in_reads_the_channel_and_sets_a_volume() {
         let Ok((mut s, _)) = listener.accept() else {
             return;
         };
+        // Set in Discord to the speakers, as Voicemeeter users often are.
+        let mut output = "{0.0.0.00000000}.{spk}".to_string();
         while let Ok((op, frame)) = read_frame(&mut s) {
             if op == OP_HANDSHAKE {
                 let _ = s.write_all(&encode(
@@ -365,7 +368,19 @@ fn the_link_signs_in_reads_the_channel_and_sets_a_volume() {
                 continue;
             }
             let cmd = frame["cmd"].as_str().unwrap_or_default().to_string();
+            if cmd == "SET_VOICE_SETTINGS" {
+                if let Some(id) = frame["args"]["output"]["device_id"].as_str() {
+                    output = id.to_string();
+                }
+            }
             let data = match cmd.as_str() {
+                "GET_VOICE_SETTINGS" => {
+                    json!({"output": {"device_id": output, "available_devices": [
+                        {"id": "default", "name": "Default"},
+                        {"id": "{0.0.0.00000000}.{spk}", "name": "Speakers (Realtek(R) Audio)"},
+                        {"id": "{0.0.0.00000000}.{nova}", "name": "Headphones (Arctis Nova 5)"}
+                    ]}})
+                }
                 "AUTHORIZE" => json!({"code": "abc"}),
                 "AUTHENTICATE" => json!({"user": {"id": "1"}}),
                 "GET_SELECTED_VOICE_CHANNEL" => json!({"voice_states": [
@@ -434,8 +449,126 @@ fn the_link_signs_in_reads_the_channel_and_sets_a_volume() {
     assert_eq!(load_tokens(&dir).map(|t| t.access), Some("tok".into()));
     let (news, _) = (link.take_news(), link.take_log());
     assert!(news.iter().any(|n| n.contains("connected")));
+    // Discord's voice follows the main output from the speakers to the
+    // headphones.
+    let speakers = DeviceInfo {
+        id: "{0.0.0.00000000}.{spk}".into(),
+        name: "Speakers (Realtek(R) Audio)".into(),
+    };
+    let nova = DeviceInfo {
+        id: "{0.0.0.00000000}.{nova}".into(),
+        name: "Headphones (Arctis Nova 5)".into(),
+    };
+    link.main_output(speakers);
+    link.main_output(nova);
+    let moved = || {
+        seen.lock()
+            .map(|l| {
+                l.iter().any(|f| {
+                    f["cmd"] == "SET_VOICE_SETTINGS"
+                        && f["args"]["output"]["device_id"] == "{0.0.0.00000000}.{nova}"
+                })
+            })
+            .unwrap_or(false)
+    };
+    assert!(wait_for(&moved), "{:?}", link.take_log());
     drop(link);
     let _ = std::fs::remove_file(dir.join(TOKEN_FILE));
     let _ = std::fs::remove_file(dir.join("ipc"));
     let _ = std::fs::remove_dir(&dir);
+}
+
+fn voice(current: &str) -> VoiceOutput {
+    let d = |id: &str, name: &str| DeviceInfo {
+        id: id.into(),
+        name: name.into(),
+    };
+    VoiceOutput {
+        device_id: current.into(),
+        devices: vec![
+            d("default", "Default"),
+            d("spk", "Speakers (Realtek(R) Audio)"),
+            d("nova", "Headphones (Arctis Nova 5)"),
+            d("jabra", "Headset Earphone (Jabra Evolve)"),
+            d("vm", "VoiceMeeter Input (VB-Audio VoiceMeeter VAIO)"),
+        ],
+    }
+}
+
+fn windows(id: &str, name: &str) -> DeviceInfo {
+    DeviceInfo {
+        id: id.into(),
+        name: name.into(),
+    }
+}
+
+#[test]
+fn discord_s_voice_follows_the_main_output_when_left_behind() {
+    let speakers = windows("{w.spk}", "Speakers (Realtek(R) Audio)");
+    let nova = windows("{w.nova}", "Headphones (Arctis Nova 5)");
+    let to = |id: &str| match next_output(&voice(id), &nova, std::slice::from_ref(&speakers)) {
+        OutputMove::To(d) => Some(d.id),
+        _ => None,
+    };
+    // On the speakers, which were the main output: it follows, by name.
+    assert_eq!(to("spk"), Some("nova".into()));
+    // Left on Voicemeeter: it follows too.
+    assert_eq!(to("vm"), Some("nova".into()));
+    // On a device Discord no longer lists: it follows.
+    assert_eq!(to("gone"), Some("nova".into()));
+    // A headset chosen in Discord for calls stays.
+    assert_eq!(
+        next_output(&voice("jabra"), &nova, std::slice::from_ref(&speakers)),
+        OutputMove::ChosenInDiscord
+    );
+    assert_eq!(
+        next_output(&voice("default"), &nova, &[]),
+        OutputMove::OnDefault
+    );
+    assert_eq!(
+        next_output(&voice("nova"), &nova, &[]),
+        OutputMove::AlreadyThere
+    );
+    // The same id as Windows' wins over names.
+    let by_id = VoiceOutput {
+        device_id: "x".into(),
+        devices: vec![windows("{w.nova}", "Something else")],
+    };
+    assert_eq!(
+        by_id.entry_for(&nova).map(|d| d.name.as_str()),
+        Some("Something else")
+    );
+}
+
+#[test]
+fn discord_without_the_main_output_goes_back_to_default() {
+    let tv = windows("{w.tv}", "LG TV (NVIDIA High Definition Audio)");
+    match next_output(&voice("vm"), &tv, &[]) {
+        OutputMove::To(d) => assert_eq!(d.id, "default"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn two_close_names_match_neither() {
+    let headphones = windows("", "Headphones");
+    let v = VoiceOutput {
+        device_id: "a".into(),
+        devices: vec![
+            windows("a", "Headphones (Arctis Nova 5)"),
+            windows("b", "Headphones (Realtek(R) Audio)"),
+        ],
+    };
+    assert_eq!(v.entry_for(&headphones), None);
+}
+
+#[test]
+fn the_main_output_remembers_the_ones_before() {
+    let mut mains = MainOutputs::default();
+    mains.is(windows("1", "Speakers"));
+    mains.is(windows("2", "Headphones"));
+    mains.is(windows("1", "Speakers"));
+    let before: Vec<&str> = mains.before.iter().map(|d| d.id.as_str()).collect();
+    assert_eq!(before, vec!["2"]);
+    assert!(mains.unseen);
 }

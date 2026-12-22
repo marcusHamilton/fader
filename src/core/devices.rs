@@ -224,12 +224,50 @@ pub fn per_app_device_id(endpoint_id: &str) -> String {
     format!(r"\\?\SWD#MMDEVAPI#{endpoint_id}#{{e6327cad-dcec-4949-ae8a-991e976a79d2}}")
 }
 
-/// Whether the default for calls (Windows' "communications" device, which
-/// Discord's "Default" output plays on) should move with the main output.
-/// It does when it was on the same device, or there was none, so switching
-/// to headphones takes Discord along; a headset set apart for calls stays.
-pub fn communications_follow(main: Option<&str>, calls: Option<&str>) -> bool {
-    calls.is_none() || calls == main
+/// The endpoint id inside the per-app form, or `None` if it isn't one.
+pub fn endpoint_from_per_app_id(per_app: &str) -> Option<&str> {
+    let rest = per_app.split_once("MMDEVAPI#")?.1;
+    let id = rest.rsplit_once("#{")?.0;
+    (!id.is_empty()).then_some(id)
+}
+
+/// Whether a device is a virtual mixer's input, such as Voicemeeter's or
+/// VB-Audio's cables: sound sent there only comes out if that mixer runs.
+pub fn is_virtual_mixer(name: &str) -> bool {
+    let name = name.to_lowercase();
+    [
+        "voicemeeter",
+        "vb-audio",
+        "vb-cable",
+        "virtual cable",
+        "vaio",
+    ]
+    .iter()
+    .any(|word| name.contains(word))
+}
+
+/// Whether Windows' default for calls (its "communications" device, which
+/// Teams, Zoom and other call apps play on) should move with the main
+/// output. It does when it was on the same device, when there was none,
+/// and when it sits on a virtual mixer like Voicemeeter, left over from
+/// before Fader; a real headset set apart for calls stays.
+pub fn communications_follow(main: Option<&str>, calls: Option<&DeviceInfo>) -> bool {
+    match calls {
+        None => true,
+        Some(calls) => Some(calls.id.as_str()) == main || is_virtual_mixer(&calls.name),
+    }
+}
+
+/// Whether the calls default is stranded on a virtual mixer while the main
+/// output is a real device, so it should be moved over without waiting for
+/// a switch: after a boot, say.
+pub fn calls_stranded(main: Option<&DeviceInfo>, calls: Option<&DeviceInfo>) -> bool {
+    match (main, calls) {
+        (Some(main), Some(calls)) => {
+            main.id != calls.id && is_virtual_mixer(&calls.name) && !is_virtual_mixer(&main.name)
+        }
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -270,10 +308,41 @@ mod tests {
 
     #[test]
     fn calls_move_with_the_main_output_unless_set_apart() {
-        assert!(communications_follow(Some("spk"), Some("spk")));
+        let spk = dev("spk", "Speakers (Realtek(R) Audio)");
+        let headset = dev("headset", "Headset Earphone (Jabra Evolve)");
+        let vm = dev("vm", "VoiceMeeter Input (VB-Audio VoiceMeeter VAIO)");
+        assert!(communications_follow(Some("spk"), Some(&spk)));
         assert!(communications_follow(Some("spk"), None));
         assert!(communications_follow(None, None));
-        assert!(!communications_follow(Some("spk"), Some("headset")));
+        assert!(!communications_follow(Some("spk"), Some(&headset)));
+        // Left over from Voicemeeter: it follows.
+        assert!(communications_follow(Some("spk"), Some(&vm)));
+    }
+
+    #[test]
+    fn per_app_ids_give_back_their_endpoint() {
+        let id = "{0.0.0.00000000}.{8a1c-77}";
+        assert_eq!(endpoint_from_per_app_id(&per_app_device_id(id)), Some(id));
+        assert_eq!(endpoint_from_per_app_id(""), None);
+        assert_eq!(endpoint_from_per_app_id("nonsense"), None);
+    }
+
+    #[test]
+    fn a_calls_default_left_on_voicemeeter_is_stranded() {
+        let spk = dev("spk", "Speakers (Realtek(R) Audio)");
+        let headset = dev("headset", "Headset Earphone (Jabra Evolve)");
+        let vm = dev(
+            "vm",
+            "VoiceMeeter Aux Input (VB-Audio VoiceMeeter AUX VAIO)",
+        );
+        assert!(calls_stranded(Some(&spk), Some(&vm)));
+        assert!(!calls_stranded(Some(&spk), Some(&headset)));
+        assert!(!calls_stranded(Some(&spk), Some(&spk)));
+        // The main output is itself on Voicemeeter: nothing better to move to.
+        assert!(!calls_stranded(Some(&vm), Some(&vm)));
+        assert!(!calls_stranded(None, Some(&vm)));
+        assert!(is_virtual_mixer("CABLE Input (VB-Audio Virtual Cable)"));
+        assert!(!is_virtual_mixer("Headphones (Arctis Nova 5)"));
     }
 
     impl HeadphoneFollower {

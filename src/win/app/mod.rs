@@ -3,7 +3,9 @@
 //! thread except the dual-output copy, which has its own.
 
 use crate::core::config::{Action, Target};
-use crate::core::devices::{mirror_after_switch, next_in_cycle, pick_device, DeviceInfo};
+use crate::core::devices::{
+    calls_stranded, is_virtual_mixer, mirror_after_switch, next_in_cycle, pick_device, DeviceInfo,
+};
 use crate::core::discord::{Discord, Member};
 use crate::core::edit::{rule_label, Edit};
 use crate::core::headset::FollowHeadphones;
@@ -113,6 +115,10 @@ struct App {
     ever_routed: HashSet<String>,
     /// Routes that failed, so each is logged once while it's retried.
     route_failures: HashSet<(String, String)>,
+    /// Apps whose Windows per-app output has been looked at, by process.
+    outputs_checked: HashSet<u32>,
+    /// The ids of Windows' main and calls defaults, as last seen.
+    default_ids: (Option<String>, Option<String>),
     /// The last app in front that wasn't Windows' shell or Fader, so the
     /// "window in front" group still means your game while Fader's window is open.
     front: Option<String>,
@@ -374,6 +380,8 @@ impl App {
             routing_failed: false,
             ever_routed: outputs::load_ever_routed(),
             route_failures: HashSet::new(),
+            outputs_checked: HashSet::new(),
+            default_ids: (None, None),
             front: None,
             settings_notice: None,
             mirror: None,

@@ -106,6 +106,41 @@ fn default_id(devices: &IMMDeviceEnumerator, role: ERole) -> Option<String> {
     }
 }
 
+/// The default output for one role, with its name.
+fn default_device(devices: &IMMDeviceEnumerator, role: ERole) -> Option<DeviceInfo> {
+    // SAFETY: a live enumerator; the device is a new owned COM object.
+    let device = unsafe { devices.GetDefaultAudioEndpoint(eRender, role).ok()? };
+    device_info(&device).ok()
+}
+
+/// Windows' two output defaults: the main one, for games and media, and
+/// the one for calls ("communications").
+pub struct Defaults {
+    pub main: Option<DeviceInfo>,
+    pub calls: Option<DeviceInfo>,
+}
+
+pub fn defaults(devices: &IMMDeviceEnumerator) -> Defaults {
+    Defaults {
+        main: default_device(devices, eConsole),
+        calls: default_device(devices, eCommunications),
+    }
+}
+
+/// The name Windows shows for the device `id`, plugged in or not.
+pub fn device_name(devices: &IMMDeviceEnumerator, id: &str) -> Option<String> {
+    let info = device_info(&device_by_id(devices, id).ok()?).ok()?;
+    (!info.name.is_empty()).then_some(info.name)
+}
+
+/// The ids of Windows' main and calls defaults, without their names.
+pub fn default_ids(devices: &IMMDeviceEnumerator) -> (Option<String>, Option<String>) {
+    (
+        default_id(devices, eConsole),
+        default_id(devices, eCommunications),
+    )
+}
+
 pub fn device_by_id(devices: &IMMDeviceEnumerator, id: &str) -> Result<IMMDevice> {
     let id = wide(id);
     // SAFETY: `id` is a NUL-terminated wide string alive for the call.
@@ -162,15 +197,29 @@ unsafe trait IPolicyConfig: IUnknown {
 const CLSID_POLICY_CONFIG_CLIENT: GUID = GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
 
 /// Makes `id` the Windows default output for games and media. The
-/// "communications" default, which Discord and other call apps play on,
-/// moves too when it was on the same device as the old default; a separate
-/// headset kept for calls stays where it is.
+/// default for calls moves too when it was on the same device, or on a
+/// virtual mixer like Voicemeeter; a separate headset kept for calls stays
+/// where it is.
 pub fn set_default_output(id: &str) -> Result<()> {
     let devices = enumerator()?;
+    let before = defaults(&devices);
     let calls_follow = communications_follow(
-        default_id(&devices, eConsole).as_deref(),
-        default_id(&devices, eCommunications).as_deref(),
+        before.main.as_ref().map(|d| d.id.as_str()),
+        before.calls.as_ref(),
     );
+    let mut roles = vec![eConsole, eMultimedia];
+    if calls_follow {
+        roles.push(eCommunications);
+    }
+    set_default_for(id, &roles)
+}
+
+/// Makes `id` the Windows default for calls only.
+pub fn set_calls_output(id: &str) -> Result<()> {
+    set_default_for(id, &[eCommunications])
+}
+
+fn set_default_for(id: &str, roles: &[ERole]) -> Result<()> {
     let id = wide(id);
     // SAFETY: a new owned COM object from a known class id; `id` is a
     // NUL-terminated wide string alive for every call; SetDefaultEndpoint
@@ -178,12 +227,8 @@ pub fn set_default_output(id: &str) -> Result<()> {
     unsafe {
         let policy: IPolicyConfig =
             CoCreateInstance(&CLSID_POLICY_CONFIG_CLIENT, None, CLSCTX_ALL)?;
-        policy.SetDefaultEndpoint(pcwstr(&id), eConsole).ok()?;
-        policy.SetDefaultEndpoint(pcwstr(&id), eMultimedia).ok()?;
-        if calls_follow {
-            policy
-                .SetDefaultEndpoint(pcwstr(&id), eCommunications)
-                .ok()?;
+        for role in roles {
+            policy.SetDefaultEndpoint(pcwstr(&id), *role).ok()?;
         }
     }
     Ok(())

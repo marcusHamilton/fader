@@ -36,6 +36,7 @@ impl App {
         let config = &self.settings.config.discord;
         self.discord
             .sync(config, &self.settings.path, linux_update::fetch, again);
+        self.discord.follow_output(self.main_output());
         let news = self
             .discord
             .catch_up(&self.settings.config, &mut self.levels);

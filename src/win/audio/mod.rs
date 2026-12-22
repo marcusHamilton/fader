@@ -8,8 +8,8 @@ mod routing;
 mod sessions;
 
 pub use devices::{
-    default_output_id, device_by_id, enumerator, master, outputs, outputs_with_usb,
-    set_default_output, MasterVolume,
+    default_ids, default_output_id, defaults, device_by_id, device_name, enumerator, master,
+    outputs, outputs_with_usb, set_calls_output, set_default_output, Defaults, MasterVolume,
 };
 pub use routing::PerAppRouting;
 pub use sessions::{foreground_exe, read_sessions, sessions, LiveSession, NameCache, Sessions};

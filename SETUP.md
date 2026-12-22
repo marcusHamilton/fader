@@ -22,12 +22,16 @@ to it makes it fully portable; otherwise settings live in
 2. In Fader's window, click the output pill at the top and pick the device you
    listen on most, like your headphones. This is Windows' default output, so
    it replaces "Voicemeeter Input" there.
-3. In Discord, set the output device to **Default**, so it follows step 2.
-   Windows keeps a second default for calls, which Discord plays on; Fader
-   moves it along with the main output whenever the two were on the same
-   device. If Discord stays behind, open Sound settings, More sound
-   settings, and check which device is the **Default Communication Device**:
-   set it to the same device once, and Fader keeps them together from then on.
+3. In Discord, open User Settings > Voice & Video and set the **Output
+   Device** to **Default**, so Discord follows step 2 even when Fader isn't
+   running. With the Discord music bot switched on (below), Fader also moves
+   Discord's voice along with the main output while it runs, when Discord
+   was left on an earlier main output or on a Voicemeeter device; a headset
+   you picked in Discord just for calls stays where it is.
+   Fader also moves Windows' default for calls (the **Default Communication
+   Device**, which Teams and Zoom use) off a Voicemeeter device, and with the
+   main output after that, and gives the main output back to any app that
+   Windows' Volume mixer still sends to Voicemeeter.
 4. For headphones and speakers at once, click **Also on** on the Dual output
    card, pick your speakers, and it turns on.
 5. Press F7 / F8. Everything else moves; Discord stays put.
@@ -209,6 +213,13 @@ within about 2 seconds, and becomes the group's level: the next hotkey press
 steps from there. Someone who joins your voice channel (or is there when
 Fader connects) takes their group's level, as an app that starts does.
 
+While connected, Fader also keeps Discord's own voice on the main output.
+If Discord's Output Device is set to a device rather than **Default**, and
+that device was an earlier main output or a Voicemeeter one, Fader switches
+Discord to the main output whenever the main output changes, such as when
+Follow headphones moves to your headset. Discord goes back to its own
+choice when Fader disconnects, so setting it to **Default** is still best.
+
 ### Connect Discord with your own app
 
 Fader comes with a Discord app that Discord only opens to the people its owner
@@ -311,3 +322,9 @@ Builds you make yourself say "local build" and don't check unless you set
 
 Windows: `%APPDATA%\Fader\fader.log`. Linux: `~/.local/state/fader/fader.log`.
 Each is capped at 1 MB, with one older copy kept.
+
+If Discord's sound doesn't follow the main output, the log says where each
+part was: lines starting `Windows output:` give Windows' main and calls
+defaults, `Discord: its voice output` gives Discord's own setting, and
+`Windows sends Discord.exe to` means Windows' Volume mixer has a per-app
+output set for Discord (Settings > System > Sound > Volume mixer).

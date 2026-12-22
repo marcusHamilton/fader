@@ -14,6 +14,13 @@ impl App {
         }
     }
 
+    /// The device apps play on, with its name.
+    pub(super) fn main_output(&self) -> Option<DeviceInfo> {
+        let (sinks, default) = Self::sinks_and_default();
+        let current = self.current_output(default.as_deref())?;
+        pulse::devices(&sinks).into_iter().find(|d| d.id == current)
+    }
+
     /// The main output and dual output's second device, as the window
     /// names them.
     pub(super) fn output_names(&self) -> OutputNames {
