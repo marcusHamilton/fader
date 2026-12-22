@@ -6,12 +6,10 @@
 use crate::core::config::{Action, AppRule, Target};
 use crate::core::controller::percent;
 use crate::core::controller::{Page, Pick, UiCmd};
-use crate::core::devices::{
-    mirror_after_switch, next_in_cycle, pick_device, DeviceInfo, HeadphoneFollower,
-};
+use crate::core::devices::{mirror_after_switch, next_in_cycle, pick_device, DeviceInfo};
 use crate::core::discord::{Discord, Member};
 use crate::core::edit::{rule_label, Edit};
-use crate::core::headset::{self, HeadsetWatch};
+use crate::core::headset::FollowHeadphones;
 use crate::core::hotkey::Hotkey;
 use crate::core::mixer::{is_shell_app, GroupLevels, Matcher};
 use crate::core::screens::{self, apply_action, level_text, OutputNames, Playing};
@@ -82,11 +80,10 @@ enum Choice {
 struct App {
     settings: SettingsFile,
     levels: GroupLevels,
-    follower: HeadphoneFollower,
+    /// Follow headphones: picks the main output as headphones come and go.
+    follow: FollowHeadphones,
     /// Routes that failed, logged once each.
     route_failures: HashSet<(String, String)>,
-    /// Asks known headsets' dongles whether the headset is on.
-    headsets: HeadsetWatch,
     /// Streams already given their group's start level.
     seen: HashSet<u32>,
     /// Streams moved by a route, and where to.
@@ -247,9 +244,8 @@ impl App {
             mirror_level: settings.config.mirror.volume,
             settings,
             levels: GroupLevels::default(),
-            follower: HeadphoneFollower::default(),
+            follow: FollowHeadphones::new(crate::linux::headset::open),
             route_failures: HashSet::new(),
-            headsets: HeadsetWatch::new(crate::linux::headset::open),
             seen: HashSet::new(),
             routed: HashMap::new(),
             front: None,

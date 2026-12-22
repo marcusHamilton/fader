@@ -42,9 +42,7 @@ impl App {
     /// or switched off.
     pub(super) fn follow_headphones(&mut self) {
         if !self.settings.config.follow_headphones {
-            // Starts fresh when turned on, so it learns what's plugged in first.
-            self.follower = HeadphoneFollower::default();
-            self.headsets.want(Vec::new());
+            self.follow.off();
             return;
         }
         let (sinks, default) = Self::sinks_and_default();
@@ -53,21 +51,13 @@ impl App {
             .into_iter()
             .zip(sinks.iter().map(|s| s.usb))
             .collect();
-        let seen = headset::for_following(&mut self.headsets, outputs);
-        for line in self.headsets.take_log() {
+        let look = self.follow.look(outputs, main.as_deref());
+        for line in look.log {
             log(line);
         }
-        self.follower.already_there(&seen.quiet);
-        self.follower.back_again(&seen.woke);
-        let score = |d: &DeviceInfo| headset::phones_score(&seen.headsets, d);
-        let Some(next) = self
-            .follower
-            .next_main(&seen.present, main.as_deref(), score)
-            .cloned()
-        else {
+        let Some(next) = look.switch_to else {
             return;
         };
-        log(format!("Follow headphones: switching to {}", next.name));
         if let Some(name) = self.set_output(&next.id) {
             if self.settings.config.osd {
                 osd("Output", &name, None);

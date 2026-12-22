@@ -3,12 +3,10 @@
 //! thread except the dual-output copy, which has its own.
 
 use crate::core::config::{Action, Target};
-use crate::core::devices::{
-    mirror_after_switch, next_in_cycle, pick_device, DeviceInfo, HeadphoneFollower,
-};
+use crate::core::devices::{mirror_after_switch, next_in_cycle, pick_device, DeviceInfo};
 use crate::core::discord::{Discord, Member};
 use crate::core::edit::{rule_label, Edit};
-use crate::core::headset::{self, HeadsetWatch};
+use crate::core::headset::FollowHeadphones;
 use crate::core::hotkey::Hotkey;
 use crate::core::mixer::{GroupLevels, Matcher};
 use crate::core::screens::{self, apply_action, level_text, Playing};
@@ -101,9 +99,8 @@ struct App {
     settings: SettingsFile,
     en: IMMDeviceEnumerator,
     names: NameCache,
-    follower: HeadphoneFollower,
-    /// Asks known headsets' dongles whether the headset is on.
-    headsets: HeadsetWatch,
+    /// Follow headphones: picks the main output as headphones come and go.
+    follow: FollowHeadphones,
     seen: HashSet<String>,
     levels: GroupLevels,
     routing: Option<PerAppRouting>,
@@ -369,8 +366,7 @@ impl App {
             settings,
             en,
             names: NameCache::default(),
-            follower: HeadphoneFollower::default(),
-            headsets: HeadsetWatch::new(crate::win::headset::open),
+            follow: FollowHeadphones::new(crate::win::headset::open),
             seen: HashSet::new(),
             levels: GroupLevels::default(),
             routing: None,

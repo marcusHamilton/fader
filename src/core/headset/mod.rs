@@ -7,6 +7,9 @@
 //! settings. The dongle is opened shared, so SteelSeries GG and the like
 //! keep working alongside.
 
+mod follow;
+pub use follow::{FollowHeadphones, Look};
+
 use crate::core::devices::{headphones_score, DeviceInfo};
 use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex};
