@@ -4,6 +4,7 @@
 
 use crate::core::config::{Action, AppRule, Config};
 use crate::core::controller::Controller;
+use crate::core::discord::Member;
 use crate::core::edit::{rule_label, KeyKind};
 use crate::core::mixer::{step_level, GroupLevels, Matcher, SessionInfo};
 use crate::core::view::{
@@ -51,6 +52,24 @@ pub fn group_level(
         .get(c)
         .filter(|_| !focused_rule)
         .or_else(|| hits.first().map(|&i| (playing[i].level, playing[i].muted)))
+}
+
+/// People whose volume or mute was changed in Discord itself become their
+/// group's level, so its slider shows it and the next hotkey step starts
+/// from it. Returns whether any group's level changed.
+pub fn adopt_discord_levels(config: &Config, levels: &mut GroupLevels, changed: &[Member]) -> bool {
+    let m = Matcher::new(&config.groups);
+    let mut any = false;
+    for member in changed {
+        let info = member.playing().info;
+        for (g, group) in config.groups.iter().enumerate() {
+            if m.group_matches(g, &info, None) {
+                levels.remember(group, g, member.level, member.muted);
+                any = true;
+            }
+        }
+    }
+    any
 }
 
 /// What a level action does to (level, muted).
@@ -250,6 +269,63 @@ pub fn settings_view(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn bot_at(level: f32, muted: bool) -> Vec<Playing> {
+        vec![Playing {
+            info: SessionInfo {
+                pid: 0,
+                exe: "discord:rythm".into(),
+                system: false,
+            },
+            level,
+            muted,
+        }]
+    }
+
+    /// Marcus's question: a change made in Discord used to be ignored after
+    /// a hotkey press, and the next press stepped from the old level. Now
+    /// it becomes the group's level.
+    #[test]
+    fn a_change_made_in_discord_becomes_the_groups_level() {
+        let c = Config::parse(
+            "[[group]]\nname = \"Bot\"\napps = [\"discord:rythm\", \"spotify\"]\n[[group]]\nname = \"Other\"\napps = [\"@other\"]\n",
+        )
+        .unwrap();
+        let mut levels = GroupLevels::default();
+        let down = Action::Down(Target::Group(0));
+        let plan = group_plan(&c, &levels, 0, down, &bot_at(0.65, false), None).unwrap();
+        levels.remember(&c.groups[0], 0, plan.level, plan.mute);
+        assert_eq!(levels.get(0), Some((0.6, false)));
+        // Discord's slider moved the bot to 30% and muted it.
+        let bot = Member {
+            id: "2".into(),
+            username: "rythm".into(),
+            shown: "Rythm".into(),
+            level: 0.3,
+            muted: true,
+            volume: 3.4,
+        };
+        assert!(adopt_discord_levels(
+            &c,
+            &mut levels,
+            std::slice::from_ref(&bot)
+        ));
+        assert_eq!(levels.get(0), Some((0.3, true)));
+        assert_eq!(levels.get(1), None, "other groups keep theirs");
+        let up = Action::Up(Target::Group(0));
+        let next = group_plan(&c, &levels, 0, up, &bot_at(0.30, true), None).unwrap();
+        assert_eq!(
+            (next.level, next.mute),
+            (0.35, false),
+            "steps from Discord's 30%"
+        );
+        // Someone in no group changes nothing.
+        let stranger = Member {
+            username: "sam".into(),
+            ..bot
+        };
+        assert!(!adopt_discord_levels(&c, &mut levels, &[stranger]));
+    }
 
     #[test]
     fn a_discord_group_without_discord_just_isnt_playing() {

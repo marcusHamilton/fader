@@ -29,6 +29,7 @@ use serde_json::{json, Value};
 use signin::{
     load_tokens, now_secs, pkce, save_tokens, token_request, tokens_from, Tokens, SCOPES,
 };
+use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard};
@@ -53,6 +54,8 @@ pub struct Member {
     /// 0.0–1.0, where 1.0 is Discord's normal 100%.
     pub level: f32,
     pub muted: bool,
+    /// Discord's own number for their volume, as RPC gives it.
+    pub volume: f64,
 }
 
 impl Member {
@@ -178,14 +181,14 @@ pub fn members_of(channel: &Value, me: &str) -> Vec<Member> {
             let shown = text(state.get("nick"))
                 .or_else(|| text(user.get("global_name")))
                 .unwrap_or_else(|| username.clone());
+            let volume = state.get("volume").and_then(Value::as_f64).unwrap_or(100.0);
             Some(Member {
                 id,
                 username,
                 shown,
-                level: level_from_volume(
-                    state.get("volume").and_then(Value::as_f64).unwrap_or(100.0),
-                ),
+                level: level_from_volume(volume),
                 muted: state.get("mute").and_then(Value::as_bool).unwrap_or(false),
+                volume,
             })
         })
         .collect()
@@ -305,10 +308,83 @@ impl Status {
 struct Shared {
     status: Status,
     members: Vec<Member>,
+    /// What Fader last asked for each person, while Discord catches up.
+    asked: HashMap<String, Asked>,
+    /// People whose volume or mute was changed in Discord itself (or who
+    /// just joined), since the app last asked.
+    changed: Vec<Member>,
     /// Lines to show you once, as a popup.
     news: Vec<String>,
     /// Lines for Fader's log.
     log: Vec<String>,
+}
+
+/// What Fader asked Discord to set for someone.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Asked {
+    pub level: f32,
+    pub muted: bool,
+    /// The volume sent, once it has gone; Discord reports it back.
+    pub volume: Option<f64>,
+    /// When it was asked for or sent.
+    pub at: Instant,
+}
+
+/// How long a reading from Discord may still be from before Fader's last
+/// change, so it doesn't count as a change made in Discord.
+const CATCH_UP: Duration = Duration::from_millis(2500);
+
+/// Puts a fresh reading of the voice channel together with what Fader has
+/// asked for. Someone Fader just changed keeps the level Fader set while
+/// Discord catches up, and when Discord reports back the volume Fader sent
+/// (rounded, perhaps). A different volume or mute after that was changed
+/// in Discord itself: it's taken as theirs and listed as changed, as is
+/// anyone who just joined. Returns the members and those changes.
+pub fn merge_reading(
+    before: &[Member],
+    fresh: Vec<Member>,
+    asked: &mut HashMap<String, Asked>,
+    now: Instant,
+) -> (Vec<Member>, Vec<Member>) {
+    asked.retain(|id, _| fresh.iter().any(|m| &m.id == id));
+    let mut changed = Vec::new();
+    let members = fresh
+        .into_iter()
+        .map(|mut m| {
+            if let Some(a) = asked.get(&m.id) {
+                // Discord may keep a rounder volume than the one sent; that
+                // reads back a hair off and is still Fader's own.
+                let echo = m.muted == a.muted
+                    && a.volume.is_some_and(|v| {
+                        (m.volume - v).abs() <= 0.51 || (m.level - a.level).abs() < 0.015
+                    });
+                // An ask not sent yet waits longer, but not for ever: the
+                // connection may have dropped it.
+                let wait = if a.volume.is_none() {
+                    CATCH_UP * 4
+                } else {
+                    CATCH_UP
+                };
+                let catching_up = now.duration_since(a.at) < wait;
+                if echo || catching_up {
+                    m.level = a.level;
+                    m.muted = a.muted;
+                    return m;
+                }
+                asked.remove(&m.id);
+                changed.push(m.clone());
+                return m;
+            }
+            let same = before
+                .iter()
+                .any(|b| b.id == m.id && b.level == m.level && b.muted == m.muted);
+            if !same {
+                changed.push(m.clone());
+            }
+            m
+        })
+        .collect();
+    (members, changed)
 }
 
 /// A volume to set for someone.
@@ -340,6 +416,8 @@ impl Link {
         let shared = Arc::new(Mutex::new(Shared {
             status: Status::Connecting,
             members: Vec::new(),
+            asked: HashMap::new(),
+            changed: Vec::new(),
             news: Vec::new(),
             log: Vec::new(),
         }));
@@ -387,10 +465,21 @@ impl Link {
     /// Sets someone's volume and mute in Discord. The member list shows the
     /// new level at once, before Discord has done it.
     pub fn set(&self, id: &str, level: f32, muted: bool) {
-        if let Some(m) = lock(&self.shared).members.iter_mut().find(|m| m.id == id) {
+        let mut shared = lock(&self.shared);
+        if let Some(m) = shared.members.iter_mut().find(|m| m.id == id) {
             m.level = level;
             m.muted = muted;
         }
+        shared.asked.insert(
+            id.to_string(),
+            Asked {
+                level,
+                muted,
+                volume: None,
+                at: Instant::now(),
+            },
+        );
+        drop(shared);
         let _ = self.orders.send(Order::Set(Change {
             id: id.to_string(),
             level,
@@ -495,6 +584,15 @@ impl Discord {
         if let Some(link) = &self.link {
             link.set(&member.id, level, muted);
         }
+    }
+
+    /// People whose volume or mute changed in Discord itself, or who just
+    /// joined, since the last call: their groups take that level.
+    pub fn take_changed(&self) -> Vec<Member> {
+        self.link
+            .as_ref()
+            .map(|l| std::mem::take(&mut lock(&l.shared).changed))
+            .unwrap_or_default()
     }
 
     /// Popup lines and log lines since the last call.
@@ -616,7 +714,19 @@ impl Worker {
         loop {
             if Instant::now() >= next_read {
                 match rpc.call("GET_SELECTED_VOICE_CHANNEL", json!({})) {
-                    Ok(channel) => lock(&self.shared).members = members_of(&channel, &me),
+                    Ok(channel) => {
+                        let fresh = members_of(&channel, &me);
+                        let mut shared = lock(&self.shared);
+                        let shared = &mut *shared;
+                        let (members, changed) = merge_reading(
+                            &shared.members,
+                            fresh,
+                            &mut shared.asked,
+                            Instant::now(),
+                        );
+                        shared.members = members;
+                        shared.changed.extend(changed);
+                    }
                     Err(e) => return Ended::Problem(e.lost("Reading your voice channel")),
                 }
                 next_read = Instant::now() + POLL;
@@ -646,30 +756,38 @@ impl Worker {
         c: &Change,
         whole_only: &mut bool,
     ) -> Result<Value, CallError> {
-        let whole = json!({
-            "user_id": c.id,
-            "volume": whole_volume_from_level(c.level),
-            "mute": c.muted,
-        });
-        if *whole_only {
-            return rpc.call("SET_USER_VOICE_SETTINGS", whole);
-        }
-        let exact = json!({
-            "user_id": c.id,
-            "volume": volume_from_level(c.level),
-            "mute": c.muted,
-        });
-        match rpc.call("SET_USER_VOICE_SETTINGS", exact) {
-            Err(CallError::Discord(e)) => {
-                self.log(format!(
-                    "Discord: exact volumes refused ({}), using whole ones",
-                    e.message
-                ));
-                *whole_only = true;
-                rpc.call("SET_USER_VOICE_SETTINGS", whole)
+        let whole = whole_volume_from_level(c.level);
+        let exact = volume_from_level(c.level);
+        let send = |rpc: &mut Rpc, volume: Value| {
+            rpc.call(
+                "SET_USER_VOICE_SETTINGS",
+                json!({ "user_id": c.id, "volume": volume, "mute": c.muted }),
+            )
+        };
+        let (answer, sent) = if *whole_only {
+            (send(rpc, json!(whole)), whole as f64)
+        } else {
+            match send(rpc, json!(exact)) {
+                Err(CallError::Discord(e)) => {
+                    self.log(format!(
+                        "Discord: exact volumes refused ({}), using whole ones",
+                        e.message
+                    ));
+                    *whole_only = true;
+                    (send(rpc, json!(whole)), whole as f64)
+                }
+                answer => (answer, exact),
             }
-            answer => answer,
+        };
+        // What Discord will report back for this ask, so its echo (rounded
+        // to a whole volume, say) isn't taken for a change made in Discord.
+        if let Some(asked) = lock(&self.shared).asked.get_mut(&c.id) {
+            if asked.level == c.level && asked.muted == c.muted {
+                asked.volume = Some(sent);
+                asked.at = Instant::now();
+            }
         }
+        answer
     }
 
     /// `first` and every change waiting behind it, keeping only the last
@@ -905,6 +1023,8 @@ mod tests {
             shared: Arc::new(Mutex::new(Shared {
                 status: Status::Connected,
                 members: Vec::new(),
+                asked: HashMap::new(),
+                changed: Vec::new(),
                 news: Vec::new(),
                 log: Vec::new(),
             })),
@@ -936,6 +1056,87 @@ mod tests {
             ],
             "one exact try, then whole volumes only"
         );
+    }
+
+    fn person(level: f32, muted: bool, volume: f64) -> Member {
+        Member {
+            id: "2".into(),
+            username: "rythm".into(),
+            shown: "Rythm".into(),
+            level,
+            muted,
+            volume,
+        }
+    }
+
+    fn asked(level: f32, volume: Option<f64>, at: Instant) -> HashMap<String, Asked> {
+        HashMap::from([(
+            "2".to_string(),
+            Asked {
+                level,
+                muted: false,
+                volume,
+                at,
+            },
+        )])
+    }
+
+    #[test]
+    fn a_change_in_discord_is_told_from_fader_s_own() {
+        let t0 = Instant::now();
+        let later = t0 + CATCH_UP * 2;
+        let before = vec![person(0.5, false, 14.0)];
+
+        // Fader asked for 40% and it hasn't gone yet: a stale reading keeps 40%.
+        let mut a = asked(0.4, None, t0);
+        let (m, changed) = merge_reading(&before, vec![person(0.5, false, 14.0)], &mut a, t0);
+        assert_eq!((m[0].level, changed.len()), (0.4, 0));
+
+        // Sent as a whole volume that reads back as 38%: an echo, not a change.
+        let mut a = asked(0.4, Some(4.0), t0);
+        let echo = person(level_from_volume(4.0), false, 4.0);
+        let (m, changed) = merge_reading(&before, vec![echo], &mut a, later);
+        assert_eq!((m[0].level, changed.len()), (0.4, 0));
+        assert!(a.contains_key("2"));
+
+        // Sent exactly but kept as a whole volume: still an echo.
+        let mut a = asked(0.4, Some(volume_from_level(0.4)), t0);
+        let rounded = volume_from_level(0.4).round();
+        let echo = person(level_from_volume(rounded), false, rounded);
+        let (m, changed) = merge_reading(&before, vec![echo], &mut a, later);
+        assert_eq!((m[0].level, changed.len()), (0.4, 0));
+        let mut a = asked(0.4, Some(4.0), t0);
+
+        // Something else, once Discord has had time: changed in Discord.
+        let (m, changed) = merge_reading(&before, vec![person(0.7, false, 28.0)], &mut a, later);
+        assert_eq!((m[0].level, changed.len()), (0.7, 1));
+        assert!(a.is_empty());
+
+        // Nothing asked: an unchanged reading is quiet, a new level is a change.
+        let mut none = HashMap::new();
+        let (_, changed) = merge_reading(&before, vec![person(0.5, false, 14.0)], &mut none, later);
+        assert!(changed.is_empty());
+        let (_, changed) = merge_reading(&before, vec![person(0.5, true, 14.0)], &mut none, later);
+        assert_eq!(changed.len(), 1, "a mute in Discord counts");
+        // Someone who just joined brings their Discord level with them.
+        let (_, changed) = merge_reading(&[], vec![person(0.5, false, 14.0)], &mut none, later);
+        assert_eq!(changed.len(), 1);
+
+        // An ask that never went out stops holding the level after a while.
+        let mut lost = asked(0.4, None, t0);
+        let long_after = t0 + CATCH_UP * 5;
+        let (m, changed) = merge_reading(
+            &before,
+            vec![person(0.5, false, 14.0)],
+            &mut lost,
+            long_after,
+        );
+        assert_eq!((m[0].level, changed.len()), (0.5, 1));
+
+        // Someone who left takes their ask with them.
+        let mut gone = asked(0.4, Some(4.0), t0);
+        let _ = merge_reading(&before, Vec::new(), &mut gone, later);
+        assert!(gone.is_empty());
     }
 
     #[test]

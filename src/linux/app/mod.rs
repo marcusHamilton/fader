@@ -333,6 +333,18 @@ impl App {
         for line in news {
             notify("Discord", &line);
         }
+        // A volume or mute changed in Discord itself becomes its group's
+        // level, so the slider shows it and the next hotkey step starts there.
+        let changed = self.discord.take_changed();
+        let _ = screens::adopt_discord_levels(&self.settings.config, &mut self.levels, &changed);
+        for m in &changed {
+            log(format!(
+                "Discord: {} is at {}%{} in Discord",
+                m.shown,
+                (m.level * 100.0).round(),
+                if m.muted { ", muted" } else { "" }
+            ));
+        }
     }
 
     /// Apps that just started join their group at its current level.
