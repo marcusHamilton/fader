@@ -205,7 +205,168 @@ fn read_in_background(
 }
 
 fn pactl(args: &[&str]) -> Result<String, String> {
-    finish(spawn(args)?)
+    let out = finish(spawn(args)?);
+    // Anything Fader changes is read fresh next time, without waiting for
+    // the sound server's word that it changed.
+    if !matches!(args, ["-f", "json", "list", ..] | ["get-default-sink"]) {
+        cache::forget_all();
+    }
+    out
+}
+
+/// Answers to the questions asked every poll (outputs, playing apps and the
+/// default output) are kept until the sound server says something changed,
+/// as `pactl subscribe` tells, so an idle Fader doesn't start pactl twice a
+/// second. Without that word (an old server, or subscribe ended) nothing is
+/// kept, and every answer is at most a few seconds old in any case.
+mod cache {
+    use super::{finish, spawn};
+    use std::collections::HashMap;
+    use std::io::{BufRead, BufReader};
+    use std::process::Child;
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+
+    const KEEP_FOR: Duration = Duration::from_secs(5);
+
+    #[derive(Default)]
+    struct Cache {
+        listening: bool,
+        /// Each kind's answer, and the count of changes when it was asked.
+        answers: HashMap<&'static str, (String, u64, Instant)>,
+        changes: HashMap<&'static str, u64>,
+        child: Option<Child>,
+    }
+
+    static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
+
+    fn with<T>(f: impl FnOnce(&mut Cache) -> T) -> T {
+        let mut c = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        f(c.get_or_insert_with(Cache::default))
+    }
+
+    /// The kind of answer a change event makes stale: "Event 'change' on
+    /// sink-input #12" is about playing apps.
+    pub fn stale_kinds(event: &str) -> &'static [&'static str] {
+        let on = event.split(" on ").nth(1).unwrap_or("");
+        match on.split(" #").next().unwrap_or("").trim() {
+            "sink-input" => &["sink-inputs"],
+            "sink" | "card" => &["sinks"],
+            // The default output changing is a server event.
+            "server" => &["sinks", "default"],
+            _ => &[],
+        }
+    }
+
+    /// Starts listening for the sound server's changes. Once only; the
+    /// listener is stopped by `stop`.
+    pub fn listen() {
+        let mut command = std::process::Command::new("pactl");
+        command
+            .arg("subscribe")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null());
+        // SAFETY: prctl is safe to call between fork and exec; it only asks
+        // the kernel to end pactl when Fader's thread that started it ends,
+        // so a killed Fader leaves no listener behind.
+        unsafe {
+            std::os::unix::process::CommandExt::pre_exec(&mut command, || {
+                extern "C" {
+                    fn prctl(option: i32, arg2: u64, arg3: u64, arg4: u64, arg5: u64) -> i32;
+                }
+                const PR_SET_PDEATHSIG: i32 = 1;
+                const SIGTERM: u64 = 15;
+                prctl(PR_SET_PDEATHSIG, SIGTERM, 0, 0, 0);
+                Ok(())
+            });
+        }
+        let Ok(mut child) = command.spawn() else {
+            return;
+        };
+        let Some(out) = child.stdout.take() else {
+            let _ = child.kill();
+            return;
+        };
+        with(|c| {
+            c.listening = true;
+            c.child = Some(child);
+        });
+        let _ = std::thread::Builder::new()
+            .name("pactl-subscribe".into())
+            .spawn(move || {
+                for line in BufReader::new(out).lines() {
+                    let Ok(line) = line else { break };
+                    let kinds = stale_kinds(&line);
+                    if !kinds.is_empty() {
+                        with(|c| {
+                            for k in kinds {
+                                *c.changes.entry(k).or_default() += 1;
+                                c.answers.remove(k);
+                            }
+                        });
+                    }
+                }
+                // The listener ended: stop keeping answers.
+                with(|c| {
+                    c.listening = false;
+                    c.answers.clear();
+                });
+            });
+    }
+
+    pub fn stop() {
+        if let Some(mut child) = with(|c| {
+            c.listening = false;
+            c.child.take()
+        }) {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+
+    pub fn forget_all() {
+        with(|c| {
+            for (k, _) in c.answers.drain() {
+                *c.changes.entry(k).or_default() += 1;
+            }
+        });
+    }
+
+    /// Asks pactl, or answers from what was kept.
+    pub fn ask(kind: &'static str, args: &[&str]) -> Result<String, String> {
+        // A kept answer, or the count of changes so far if there's none.
+        let kept: Result<String, u64> = with(|c| {
+            let changes = c.changes.get(kind).copied().unwrap_or(0);
+            match c.answers.get(kind) {
+                Some((text, _, at)) if c.listening && at.elapsed() < KEEP_FOR => Ok(text.clone()),
+                _ => Err(changes),
+            }
+        });
+        let changes = match kept {
+            Ok(text) => return Ok(text),
+            Err(n) => n,
+        };
+        let text = finish(spawn(args)?)?;
+        with(|c| {
+            // Kept only if nothing changed while pactl was answering.
+            if c.listening && c.changes.get(kind).copied().unwrap_or(0) == changes {
+                c.answers
+                    .insert(kind, (text.clone(), changes, Instant::now()));
+            }
+        });
+        Ok(text)
+    }
+}
+
+/// Starts keeping pactl's answers until the sound server reports a change.
+pub fn listen_for_changes() {
+    cache::listen();
+}
+
+/// Stops the change listener (pactl subscribe).
+pub fn stop_listening() {
+    cache::stop();
 }
 
 /// Logs a failure once per kind, so a missing or old `pactl` shows up in the
@@ -222,7 +383,17 @@ fn log_once(e: &str) {
 
 /// `pactl -f json` needs PulseAudio 16 or PipeWire 0.3.50 or newer.
 fn list(kind: &str) -> Result<String, String> {
-    pactl(&["-f", "json", "list", kind]).map_err(|e| {
+    let kept = match kind {
+        "sinks" => Some("sinks"),
+        "sink-inputs" => Some("sink-inputs"),
+        _ => None,
+    };
+    let args = ["-f", "json", "list", kind];
+    match kept {
+        Some(k) => cache::ask(k, &args),
+        None => pactl(&args),
+    }
+    .map_err(|e| {
         if e.contains("format") || e.contains("Invalid option") {
             "This pactl is too old for Fader (it needs PulseAudio 16 or PipeWire 0.3.50 or newer)."
                 .into()
@@ -258,7 +429,7 @@ pub fn sinks() -> Vec<Sink> {
 
 /// Level and mute of any output device, Fader's combined one included.
 pub fn sink_state(name: &str) -> Option<(f32, bool)> {
-    let json = pactl(&["-f", "json", "list", "sinks"]).ok()?;
+    let json = list("sinks").ok()?;
     parse_all_sinks(&json)
         .into_iter()
         .find(|s| s.name == name)
@@ -276,7 +447,7 @@ pub fn devices(sinks: &[Sink]) -> Vec<DeviceInfo> {
 }
 
 pub fn default_sink() -> Option<String> {
-    pactl(&["get-default-sink"])
+    cache::ask("default", &["get-default-sink"])
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
@@ -380,6 +551,18 @@ pub fn stop_dual(module: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn change_events_say_which_answers_are_stale() {
+        let k = cache::stale_kinds;
+        assert_eq!(k("Event 'change' on sink-input #12"), ["sink-inputs"]);
+        assert_eq!(k("Event 'new' on sink #126"), ["sinks"]);
+        assert_eq!(k("Event 'change' on server #-1"), ["sinks", "default"]);
+        assert_eq!(k("Event 'change' on card #50"), ["sinks"]);
+        assert!(k("Event 'change' on source-output #3").is_empty());
+        assert!(k("Event 'new' on client #77").is_empty());
+        assert!(k("garbage").is_empty());
+    }
 
     #[test]
     fn an_app_known_only_by_its_name_reads_back_the_same() {

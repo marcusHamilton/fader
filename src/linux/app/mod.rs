@@ -279,6 +279,7 @@ impl App {
         } else {
             app.sync_startup();
         }
+        pulse::listen_for_changes();
         // A combined device left from a crash would otherwise stay the default.
         if let Some(m) = pulse::dual_module() {
             pulse::stop_dual(m);
@@ -294,6 +295,7 @@ impl App {
     fn shutdown(&mut self) {
         self.release_keys();
         self.stop_dual();
+        pulse::stop_listening();
         self.win = None;
         log("Fader stopped");
     }
