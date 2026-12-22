@@ -23,6 +23,11 @@ to it makes it fully portable; otherwise settings live in
    listen on most, like your headphones. This is Windows' default output, so
    it replaces "Voicemeeter Input" there.
 3. In Discord, set the output device to **Default**, so it follows step 2.
+   Windows keeps a second default for calls, which Discord plays on; Fader
+   moves it along with the main output whenever the two were on the same
+   device. If Discord stays behind, open Sound settings, More sound
+   settings, and check which device is the **Default Communication Device**:
+   set it to the same device once, and Fader keeps them together from then on.
 4. For headphones and speakers at once, click **Also on** on the Dual output
    card, pick your speakers, and it turns on.
 5. Press F7 / F8. Everything else moves; Discord stays put.
@@ -134,7 +139,9 @@ so, and unplugging them switches back to the device you had before. If you
 moved to another output yourself in between, Fader leaves that alone. A
 device counts as headphones when its name says so: headphones, a headset,
 earphones, earbuds or AirPods. For Bluetooth headphones that show up twice,
-the stereo one wins over the hands-free one for calls.
+the stereo one wins over the hands-free one for calls. Discord and other call
+apps go along too, unless you keep a separate headset as Windows' default for
+calls.
 
 In the settings file it's `follow_headphones = true` under `[outputs]`.
 

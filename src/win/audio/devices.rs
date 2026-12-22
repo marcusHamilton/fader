@@ -2,14 +2,14 @@
 // COM method names keep their Windows spelling.
 #![allow(non_snake_case)]
 
-use crate::core::devices::DeviceInfo;
+use crate::core::devices::{communications_follow, DeviceInfo};
 use crate::win::util::{pcwstr, take_pwstr, wide};
 use windows::core::{IUnknown, Result, GUID, HRESULT, PCWSTR};
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::{
-    eConsole, eMultimedia, eRender, ERole, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator,
-    DEVICE_STATE_ACTIVE,
+    eCommunications, eConsole, eMultimedia, eRender, ERole, IMMDevice, IMMDeviceEnumerator,
+    MMDeviceEnumerator, DEVICE_STATE_ACTIVE,
 };
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL, STGM_READ};
 
@@ -52,9 +52,14 @@ pub fn outputs(devices: &IMMDeviceEnumerator) -> Result<Vec<(DeviceInfo, IMMDevi
 
 /// The id of the device games and media play on by default.
 pub fn default_output_id(devices: &IMMDeviceEnumerator) -> Option<String> {
+    default_id(devices, eConsole)
+}
+
+/// The id of the default output for one role.
+fn default_id(devices: &IMMDeviceEnumerator, role: ERole) -> Option<String> {
     // SAFETY: a live enumerator; the id string is freed by take_pwstr.
     unsafe {
-        let device = devices.GetDefaultAudioEndpoint(eRender, eConsole).ok()?;
+        let device = devices.GetDefaultAudioEndpoint(eRender, role).ok()?;
         Some(take_pwstr(device.GetId().ok()?))
     }
 }
@@ -115,17 +120,29 @@ unsafe trait IPolicyConfig: IUnknown {
 const CLSID_POLICY_CONFIG_CLIENT: GUID = GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
 
 /// Makes `id` the Windows default output for games and media. The
-/// "communications" default is left alone, so a headset kept for calls stays.
+/// "communications" default, which Discord and other call apps play on,
+/// moves too when it was on the same device as the old default; a separate
+/// headset kept for calls stays where it is.
 pub fn set_default_output(id: &str) -> Result<()> {
+    let devices = enumerator()?;
+    let calls_follow = communications_follow(
+        default_id(&devices, eConsole).as_deref(),
+        default_id(&devices, eCommunications).as_deref(),
+    );
     let id = wide(id);
     // SAFETY: a new owned COM object from a known class id; `id` is a
-    // NUL-terminated wide string alive for both calls; SetDefaultEndpoint
+    // NUL-terminated wide string alive for every call; SetDefaultEndpoint
     // sits at the vtable slot declared above, unchanged since Windows 7.
     unsafe {
         let policy: IPolicyConfig =
             CoCreateInstance(&CLSID_POLICY_CONFIG_CLIENT, None, CLSCTX_ALL)?;
         policy.SetDefaultEndpoint(pcwstr(&id), eConsole).ok()?;
         policy.SetDefaultEndpoint(pcwstr(&id), eMultimedia).ok()?;
+        if calls_follow {
+            policy
+                .SetDefaultEndpoint(pcwstr(&id), eCommunications)
+                .ok()?;
+        }
     }
     Ok(())
 }

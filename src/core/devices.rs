@@ -140,9 +140,25 @@ pub fn per_app_device_id(endpoint_id: &str) -> String {
     format!(r"\\?\SWD#MMDEVAPI#{endpoint_id}#{{e6327cad-dcec-4949-ae8a-991e976a79d2}}")
 }
 
+/// Whether the default for calls (Windows' "communications" device, which
+/// Discord's "Default" output plays on) should move with the main output.
+/// It does when it was on the same device, or there was none, so switching
+/// to headphones takes Discord along; a headset set apart for calls stays.
+pub fn communications_follow(main: Option<&str>, calls: Option<&str>) -> bool {
+    calls.is_none() || calls == main
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn calls_move_with_the_main_output_unless_set_apart() {
+        assert!(communications_follow(Some("spk"), Some("spk")));
+        assert!(communications_follow(Some("spk"), None));
+        assert!(communications_follow(None, None));
+        assert!(!communications_follow(Some("spk"), Some("headset")));
+    }
 
     fn dev(id: &str, name: &str) -> DeviceInfo {
         DeviceInfo {

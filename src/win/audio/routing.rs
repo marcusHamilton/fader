@@ -9,7 +9,9 @@
 use crate::core::devices::per_app_device_id;
 use std::ffi::c_void;
 use windows::core::{IUnknown, Result, HRESULT, HSTRING};
-use windows::Win32::Media::Audio::{eConsole, eMultimedia, eRender, EDataFlow, ERole};
+use windows::Win32::Media::Audio::{
+    eCommunications, eConsole, eMultimedia, eRender, EDataFlow, ERole,
+};
 use windows::Win32::System::WinRT::RoGetActivationFactory;
 
 macro_rules! audio_policy_factory {
@@ -92,7 +94,8 @@ impl PerAppRouting {
     pub fn set(&self, pid: u32, endpoint_id: Option<&str>) -> Result<()> {
         let device = endpoint_id.map(|id| HSTRING::from(per_app_device_id(id)));
         let raw = device.as_ref().map_or(std::ptr::null_mut(), hstring_handle);
-        for role in [eConsole, eMultimedia] {
+        // All three roles, so a call app's voice stream goes there too.
+        for role in [eConsole, eMultimedia, eCommunications] {
             // SAFETY: `raw` is null ("no override") or the handle of
             // `device`, which outlives the call; the method sits at the slot
             // declared above for both interface versions.
