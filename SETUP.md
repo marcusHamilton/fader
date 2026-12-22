@@ -164,8 +164,10 @@ volume as right-clicking them in Discord, so nobody else hears a change.
    now**, beside your apps. Give the group its own keys.
 
 The bot's level in Fader is the number on Discord's User Volume slider for
-them, so the two always match, and 100% is Discord's normal. If you turn
-someone above 100% in Discord, Fader shows them at 100%. In the settings file a person is `"discord:<username>"`, as in
+them, so the two match, and 100% is Discord's normal. If you turn someone
+above 100% in Discord, Fader shows them at 100%. (Discord's slider runs on a
+curve; Fader's match to it was checked from 25% to 100%, and carried on
+below that.) In the settings file a person is `"discord:<username>"`, as in
 `apps = ["discord:rythm"]`. If Discord is closed, or the switch is off, a
 Discord group just shows as not playing; every other group and hotkey works
 as usual.

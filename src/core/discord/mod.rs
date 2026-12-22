@@ -76,42 +76,38 @@ impl Member {
 }
 
 // Discord's User Volume slider isn't the volume itself. Over RPC a
-// person's volume is an amplitude (100 is normal, 200 the most), while the
-// slider shows a loudness on a decibel scale, the way Discord's own
-// "perceptual" library maps them: slider s% plays at 20·log10(amplitude) =
-// RANGE·(s − 100%) dB. Fader shows and sets the slider's number, so its
-// percent and Discord's always agree.
+// person's volume is a level from 0 to 200 (100 is normal), while the
+// slider shows a number that rises fast at first: slider% = 100 ×
+// (volume/100)^SLIDER_POWER. Fader shows and sets the slider's number, so
+// its percent and Discord's agree.
+//
+// The power is fitted to readings from Discord's slider: volumes 67, 50 and
+// 25 showed as 87%, 78% and 61%, which every power from 0.351 to 0.362 gives
+// once rounded, and no decibel or log curve does. Below 25% the curve is
+// carried on, not measured.
 
-/// How many decibels the slider spans from 100% down to just above 0%.
-const SLIDER_RANGE_DB: f64 = 26.8;
-/// How many decibels the slider adds from 100% up to 200%.
-const SLIDER_BOOST_DB: f64 = 6.0;
+/// The curve between Discord's volume and its slider's percent.
+const SLIDER_POWER: f64 = 0.356;
 
-/// Where Discord's User Volume slider sits (1.0 = 100%) for a volume as
-/// RPC gives it (an amplitude, 100 = normal).
+/// Where Discord's User Volume slider sits (1.0 = 100%) for a volume as RPC
+/// gives it (100 = normal). Above 100 it only matters that it's past 100%.
 pub fn slider_from_volume(volume: f64) -> f64 {
     if volume <= 0.0 {
-        return 0.0;
-    }
-    let db = 20.0 * (volume / 100.0).log10();
-    if db > 0.0 {
-        1.0 + db / SLIDER_BOOST_DB
+        0.0
+    } else if volume >= 100.0 {
+        volume / 100.0
     } else {
-        (1.0 + db / SLIDER_RANGE_DB).max(0.0)
+        (volume / 100.0).powf(SLIDER_POWER)
     }
 }
 
-/// The volume to send over RPC for a slider position (1.0 = 100%).
+/// The volume to send over RPC for a slider position up to 100% (1.0).
 pub fn volume_from_slider(slider: f64) -> f64 {
     if slider <= 0.0 {
-        return 0.0;
-    }
-    let db = if slider > 1.0 {
-        (slider - 1.0) * SLIDER_BOOST_DB
+        0.0
     } else {
-        (slider - 1.0) * SLIDER_RANGE_DB
-    };
-    100.0 * 10f64.powf(db / 20.0)
+        100.0 * slider.min(1.0).powf(1.0 / SLIDER_POWER)
+    }
 }
 
 /// Someone's Discord volume as a Fader level: the slider's own percent,
@@ -122,11 +118,18 @@ pub fn level_from_volume(volume: f64) -> f32 {
     (percent.clamp(0.0, 100.0) / 100.0) as f32
 }
 
-/// The volume to send Discord for a Fader level: exact, to two decimals,
-/// so reading it back gives the same percent. 0 stays silent.
+/// The volume to send Discord for a Fader level, exact enough that
+/// reading it back gives the same percent. Quiet levels need tiny volumes
+/// (10% is about 0.15, 1% about 0.0002), and nothing but 0 is silence.
 pub fn volume_from_level(level: f32) -> f64 {
     let want = (level.clamp(0.0, 1.0) as f64 * 100.0).round() / 100.0;
-    (volume_from_slider(want) * 100.0).round() / 100.0
+    if want == 0.0 {
+        return 0.0;
+    }
+    let v = volume_from_slider(want);
+    // Six significant figures keeps the number short on the wire.
+    let scale = 10f64.powi(5 - v.log10().floor() as i32);
+    (v * scale).round() / scale
 }
 
 /// The same as a whole number, for a Discord that only takes whole volumes
@@ -937,9 +940,10 @@ mod tests {
 
     #[test]
     fn levels_map_to_discord_volumes() {
-        // Marcus's reading: Fader 67% showed as 87% on Discord's slider when
-        // Fader sent the slider number as the volume.
-        assert_eq!((slider_from_volume(67.0) * 100.0).round(), 87.0);
+        // Marcus's readings of Discord's slider for volumes Fader sent.
+        for (sent, shown) in [(67.0, 87.0), (50.0, 78.0), (25.0, 61.0)] {
+            assert_eq!((slider_from_volume(sent) * 100.0).round(), shown, "{sent}");
+        }
         assert_eq!(volume_from_level(0.0), 0.0, "0 is silent");
         assert_eq!(whole_volume_from_level(0.0), 0);
         assert_eq!(level_from_volume(0.0), 0.0);
@@ -948,7 +952,10 @@ mod tests {
         assert_eq!(level_from_volume(100.0), 1.0);
         // Above 100% in Discord shows as full in Fader.
         assert_eq!(level_from_volume(200.0), 1.0);
-        assert!((slider_from_volume(200.0) - 2.0).abs() < 0.01);
+        assert_eq!(level_from_volume(150.0), 1.0);
+        // Quiet levels need small volumes, but only 0 is silence.
+        assert!(volume_from_level(0.01) > 0.0);
+        assert!((volume_from_level(0.1) - 0.155).abs() < 0.01);
         // Every whole percent survives a trip to Discord and back, so
         // hotkey steps never drift or stick.
         for pct in 0..=100 {
