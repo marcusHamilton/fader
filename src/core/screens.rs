@@ -240,8 +240,10 @@ pub fn group_view(config: &Config, c: usize, ctl: &Controller) -> Option<GroupEd
     };
     Some(GroupEditView {
         index: c,
-        name: ctl.editing_name.clone().unwrap_or_else(|| ch.name.clone()),
-        editing_name: ctl.editing_name.is_some(),
+        name: ctl
+            .editing_name()
+            .map_or_else(|| ch.name.clone(), str::to_string),
+        editing_name: ctl.editing_name().is_some(),
         apps: ch.apps.iter().map(rule_label).collect(),
         start,
         keys: KeyKind::ALL.map(|k| key_label(config, c, k)),
@@ -532,7 +534,7 @@ mod tests {
     fn group_editor_uses_window_state() {
         let c = Config::parse(DEFAULT_CONFIG).unwrap();
         let mut ctl = Controller::new(Theme::DARK);
-        ctl.editing_name = Some("Chat".into());
+        ctl.text = Some(crate::core::controller::TextField::group_name(0, "Chat"));
         ctl.drag = Some((Slot::Start, 0.4));
         let g = group_view(&c, 1, &ctl).unwrap();
         assert_eq!(

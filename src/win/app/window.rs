@@ -110,9 +110,7 @@ impl App {
                 &self.updater.status,
                 self.discord.view(
                     &config.discord,
-                    self.flyout
-                        .as_ref()
-                        .and_then(|f| f.ctl.editing_app_id.as_deref()),
+                    self.flyout.as_ref().and_then(|f| f.ctl.editing_app_id()),
                 ),
             )),
             Page::Group(c) => {

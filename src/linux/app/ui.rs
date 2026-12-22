@@ -94,10 +94,8 @@ impl App {
                 self.output_names(),
                 self.notice.clone(),
                 &self.updater.status,
-                self.discord.view(
-                    &self.settings.config.discord,
-                    w.ctl.editing_app_id.as_deref(),
-                ),
+                self.discord
+                    .view(&self.settings.config.discord, w.ctl.editing_app_id()),
             )),
             Page::Picker(p) => Screen::Picker(self.picker(p)),
         }

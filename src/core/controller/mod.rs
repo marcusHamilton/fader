@@ -9,6 +9,9 @@ use crate::core::hotkey::Hotkey;
 use crate::core::view::{self, Hit, Interaction, Layout, Measure, Screen, Slot, Theme};
 use std::time::{Duration, Instant};
 
+mod text;
+pub use text::TextField;
+
 /// What the window asks the app to do. The app does it, then gives the
 /// window a fresh screen to show.
 #[derive(Debug, Clone, PartialEq)]
@@ -125,9 +128,8 @@ pub const VK_RETURN: u32 = 0x0D;
 pub const VK_ESCAPE: u32 = 0x1B;
 pub const VK_DELETE: u32 = 0x2E;
 const VK_V: u32 = 0x56;
-/// Discord's ids are 17 to 20 digits; a little room past that.
-const MAX_APP_ID: usize = 25;
 
+/// Shift, Ctrl, Alt and Win, which only ever go with another key.
 fn is_modifier(vk: u32) -> bool {
     matches!(vk, 0x10 | 0x11 | 0x12 | 0x5B | 0x5C | 0xA0..=0xA5)
 }
@@ -165,9 +167,9 @@ pub struct Controller {
     pub theme: Theme,
     /// The slider being dragged and its value, shown before the app confirms it.
     pub drag: Option<(Slot, f32)>,
-    pub editing_name: Option<String>,
-    /// The Discord Application ID being typed or pasted in Settings.
-    pub editing_app_id: Option<String>,
+    /// The text box being typed in: a group's name, or the Discord
+    /// Application ID in Settings.
+    pub text: Option<TextField>,
     pub recording: Option<KeyKind>,
     pub error: Option<String>,
     pub confirm_delete: bool,
@@ -204,8 +206,7 @@ impl Controller {
             layout: None,
             theme,
             drag: None,
-            editing_name: None,
-            editing_app_id: None,
+            text: None,
             recording: None,
             error: None,
             confirm_delete: false,
@@ -280,34 +281,41 @@ impl Controller {
         }
     }
 
-    fn finish_editing(&mut self, cmds: &mut Vec<UiCmd>) {
-        if let (Some(name), Page::Group(c)) = (self.editing_name.take(), self.page) {
-            cmds.push(UiCmd::Edit(Edit::Rename(c, name)));
+    /// Saves what was typed, as Enter does.
+    fn finish_text(&mut self, cmds: &mut Vec<UiCmd>) {
+        if let Some(field) = self.text.take() {
+            cmds.push(UiCmd::Edit(field.edit()));
         }
     }
 
-    fn finish_app_id(&mut self, cmds: &mut Vec<UiCmd>) {
-        if let Some(id) = self.editing_app_id.take() {
-            cmds.push(UiCmd::Edit(Edit::SetDiscordApp(id)));
+    /// Saves what was typed when it differs from what the box showed, as
+    /// leaving the box does; clicking into it and away changes nothing.
+    fn leave_text(&mut self, cmds: &mut Vec<UiCmd>) {
+        if self.text.as_ref().is_some_and(|f| !f.changed()) {
+            self.text = None;
         }
+        self.finish_text(cmds);
     }
 
-    /// Like finish_app_id, but only saves an ID that differs from the one
-    /// shown, so clicking the box and leaving changes nothing.
-    fn leave_app_id(&mut self, cmds: &mut Vec<UiCmd>) {
-        let shown = match &self.screen {
-            Some(Screen::Settings(v)) => v.discord.field.as_ref().map(|f| f.text.clone()),
-            _ => None,
-        };
-        if self.editing_app_id.as_ref() == shown.as_ref().or(Some(&String::new())) {
-            self.editing_app_id = None;
-        }
-        self.finish_app_id(cmds);
+    /// The group name being typed, if any.
+    pub fn editing_name(&self) -> Option<&str> {
+        self.text
+            .as_ref()
+            .filter(|f| f.is_name())
+            .map(|f| f.text.as_str())
+    }
+
+    /// The Application ID being typed, if any.
+    pub fn editing_app_id(&self) -> Option<&str> {
+        self.text
+            .as_ref()
+            .filter(|f| !f.is_name())
+            .map(|f| f.text.as_str())
     }
 
     /// Whether typed keys go to a text field, so the app sends them here.
     pub fn typing(&self) -> bool {
-        self.recording.is_none() && (self.editing_name.is_some() || self.editing_app_id.is_some())
+        self.recording.is_none() && self.text.is_some()
     }
 
     fn parent(&self) -> Page {
@@ -319,8 +327,7 @@ impl Controller {
     }
 
     fn go(&mut self, page: Page, cmds: &mut Vec<UiCmd>) {
-        self.finish_editing(cmds);
-        self.leave_app_id(cmds);
+        self.leave_text(cmds);
         if self.recording.take().is_some() {
             cmds.push(UiCmd::Recording(false));
         }
@@ -346,9 +353,8 @@ impl Controller {
     /// anything half done and goes back to the mixer for next time.
     pub fn close(&mut self) -> Vec<UiCmd> {
         let mut cmds = Vec::new();
-        self.finish_editing(&mut cmds);
-        // A typed Application ID is kept, as Enter would.
-        self.leave_app_id(&mut cmds);
+        // What was typed is kept, as leaving the box would.
+        self.leave_text(&mut cmds);
         if self.recording.take().is_some() {
             cmds.push(UiCmd::Recording(false));
         }
@@ -405,11 +411,8 @@ impl Controller {
     /// Clicking anything else ends typing a name, confirming a delete and
     /// recording a key.
     fn leave_other_modes(&mut self, hit: Option<Hit>, cmds: &mut Vec<UiCmd>) {
-        if hit != Some(Hit::NameField) {
-            self.finish_editing(cmds);
-        }
-        if hit != Some(Hit::AppIdField) {
-            self.finish_app_id(cmds);
+        if !matches!(hit, Some(Hit::NameField | Hit::AppIdField)) {
+            self.leave_text(cmds);
         }
         if hit != Some(Hit::DeleteGroup) {
             self.confirm_delete = false;
@@ -506,8 +509,7 @@ impl Controller {
                 cmds.push(UiCmd::Picked(picker, i));
                 self.go(self.picker_from, cmds);
             }
-            (Hit::NameField, _) => self.start_editing_name(cmds),
-            (Hit::AppIdField, _) => self.start_editing_app_id(cmds),
+            (Hit::NameField | Hit::AppIdField, _) => self.start_typing(hit, cmds),
             (Hit::RemoveApp(j), Page::Group(g)) => cmds.push(UiCmd::Edit(Edit::RemoveApp(g, j))),
             (Hit::AddApp, Page::Group(g)) => cmds.push(UiCmd::AddAppMenu(g)),
             (Hit::KeyChip(kind), _) => self.toggle_recording(kind, cmds),
@@ -517,21 +519,22 @@ impl Controller {
         }
     }
 
-    fn start_editing_app_id(&mut self, cmds: &mut Vec<UiCmd>) {
-        if self.editing_app_id.is_none() {
-            if let Some(Screen::Settings(v)) = &self.screen {
-                let saved = v.discord.field.as_ref().map(|f| f.text.clone());
-                self.editing_app_id = Some(saved.unwrap_or_default());
+    /// Starts typing in the box that was clicked, from what it shows.
+    fn start_typing(&mut self, hit: Hit, cmds: &mut Vec<UiCmd>) {
+        let field = match (hit, &self.screen, self.page) {
+            (Hit::NameField, Some(Screen::Group(g)), Page::Group(c)) => {
+                Some(TextField::group_name(c, &g.name))
             }
-        }
-        cmds.push(UiCmd::Refresh);
-    }
-
-    fn start_editing_name(&mut self, cmds: &mut Vec<UiCmd>) {
-        if self.editing_name.is_none() {
-            if let Some(Screen::Group(g)) = &self.screen {
-                self.editing_name = Some(g.name.clone());
+            (Hit::AppIdField, Some(Screen::Settings(v)), _) => {
+                let shown = v.discord.field.as_ref().map(|f| f.text.as_str());
+                Some(TextField::app_id(shown.unwrap_or_default()))
             }
+            _ => None,
+        };
+        if self.text.as_ref().map(TextField::is_name) != field.as_ref().map(TextField::is_name) {
+            // Another box than the one being typed in: that one is left.
+            self.leave_text(cmds);
+            self.text = field;
         }
         cmds.push(UiCmd::Refresh);
     }
@@ -613,10 +616,8 @@ impl Controller {
         };
         if let Some(kind) = self.recording {
             self.record_key(kind, vk, mods, &mut out.cmds);
-        } else if self.editing_name.is_some() {
-            self.edit_name_key(vk, &mut out.cmds);
-        } else if self.editing_app_id.is_some() {
-            self.app_id_key(vk, mods, &mut out.cmds);
+        } else if self.text.is_some() {
+            self.text_key(vk, mods, &mut out.cmds);
         } else if vk == VK_ESCAPE {
             self.escape(&mut out);
         } else {
@@ -674,36 +675,22 @@ impl Controller {
         cmds.push(UiCmd::Refresh);
     }
 
-    /// While typing a group name: Enter saves, Esc cancels, Backspace deletes.
-    fn edit_name_key(&mut self, vk: u32, cmds: &mut Vec<UiCmd>) {
+    /// While typing: Enter saves, Esc cancels, Backspace deletes, and
+    /// Ctrl+V pastes where the box takes it.
+    fn text_key(&mut self, vk: u32, mods: u32, cmds: &mut Vec<UiCmd>) {
+        let pastes = self.text.as_ref().is_some_and(TextField::takes_paste);
         match vk {
-            VK_RETURN => self.finish_editing(cmds),
+            VK_RETURN => self.finish_text(cmds),
             VK_ESCAPE => {
-                self.editing_name = None;
+                self.text = None;
                 self.error = None;
             }
             VK_BACK => {
-                if let Some(n) = &mut self.editing_name {
-                    n.pop();
+                if let Some(field) = &mut self.text {
+                    field.text.pop();
                 }
             }
-            _ => return,
-        }
-        cmds.push(UiCmd::Refresh);
-    }
-
-    /// While typing an Application ID: Enter saves, Esc cancels, Backspace
-    /// deletes, and Ctrl+V pastes.
-    fn app_id_key(&mut self, vk: u32, mods: u32, cmds: &mut Vec<UiCmd>) {
-        match vk {
-            VK_RETURN => self.finish_app_id(cmds),
-            VK_ESCAPE => self.editing_app_id = None,
-            VK_BACK => {
-                if let Some(id) = &mut self.editing_app_id {
-                    id.pop();
-                }
-            }
-            VK_V if mods & crate::core::hotkey::MOD_CONTROL != 0 => {
+            VK_V if pastes && mods & crate::core::hotkey::MOD_CONTROL != 0 => {
                 cmds.push(UiCmd::Paste);
                 return;
             }
@@ -712,14 +699,10 @@ impl Controller {
         cmds.push(UiCmd::Refresh);
     }
 
-    /// Text from the clipboard, for the field being typed in. An
-    /// Application ID keeps only its digits, so a pasted line with spaces
-    /// or a label still works.
+    /// Text from the clipboard, for the box being typed in.
     pub fn paste(&mut self, text: &str) -> Out {
         let mut out = Out::default();
-        if let Some(id) = &mut self.editing_app_id {
-            id.extend(text.chars().filter(char::is_ascii_digit));
-            id.truncate(MAX_APP_ID);
+        if self.text.as_mut().is_some_and(|f| f.paste(text)) {
             out.cmds.push(UiCmd::Refresh);
         }
         out
@@ -735,21 +718,12 @@ impl Controller {
         }
     }
 
-    /// Typed text, for the group name or the Application ID.
+    /// A typed character, for the box being typed in.
     pub fn char(&mut self, c: char) -> Out {
         let mut out = Out::default();
-        if let Some(id) = &mut self.editing_app_id {
+        if let Some(field) = &mut self.text {
             out.handled = true;
-            if c.is_ascii_digit() && id.len() < MAX_APP_ID {
-                id.push(c);
-                out.cmds.push(UiCmd::Refresh);
-            }
-            return out;
-        }
-        if let Some(n) = &mut self.editing_name {
-            out.handled = true;
-            if !c.is_control() && n.chars().count() < 32 && c != ';' {
-                n.push(c);
+            if field.type_char(c) {
                 out.cmds.push(UiCmd::Refresh);
             }
         }
@@ -758,446 +732,4 @@ impl Controller {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::core::view::*;
-
-    fn group_screen() -> Screen {
-        Screen::Group(GroupEditView {
-            index: 1,
-            name: "Discord".into(),
-            editing_name: false,
-            apps: vec!["Discord".into()],
-            start: None,
-            keys: [None, None, None],
-            recording: None,
-            error: None,
-            confirm_delete: false,
-        })
-    }
-
-    fn mixer_screen() -> Screen {
-        Screen::Mixer(MixerView {
-            output: "Headphones".into(),
-            groups: vec![MixerGroup {
-                name: "Everything".into(),
-                detail: String::new(),
-                level: 0.5,
-                muted: false,
-            }],
-            mirror: MirrorView {
-                device: Some("Speakers".into()),
-                on: false,
-                level: 1.0,
-                muted: false,
-            },
-        })
-    }
-
-    fn center_of(c: &Controller, h: Hit) -> (f32, f32) {
-        let l = c.layout.as_ref().unwrap();
-        for yi in 0..(l.height as i32) {
-            for xi in 0..(l.width as i32) {
-                if l.hit(xi as f32 + 0.5, yi as f32 + 0.5) == Some(h) {
-                    return (xi as f32 + 2.5, yi as f32 + 2.5);
-                }
-            }
-        }
-        panic!("{h:?} not on screen");
-    }
-
-    fn ctl(screen: Screen, page: Page) -> Controller {
-        let mut c = Controller::new(Theme::DARK);
-        c.page = page;
-        c.set_screen(screen, &Approx);
-        c
-    }
-
-    #[test]
-    fn records_a_hotkey() {
-        let mut c = ctl(group_screen(), Page::Group(1));
-        let (x, y) = center_of(&c, Hit::KeyChip(KeyKind::Louder));
-        let out = c.mouse_down(x, y);
-        assert_eq!(out.cmds, vec![UiCmd::Recording(true), UiCmd::Refresh]);
-        // Holding Ctrl alone does nothing yet.
-        assert!(c
-            .key(0x11, crate::core::hotkey::MOD_CONTROL)
-            .cmds
-            .is_empty());
-        // A bare letter is refused with a reason.
-        let out = c.key(b'M' as u32, 0);
-        assert!(c.error.as_deref().unwrap().contains("typing"), "{out:?}");
-        assert!(c.recording.is_some());
-        let out = c.key(0x78, 0); // F9
-        assert_eq!(
-            out.cmds,
-            vec![
-                UiCmd::Recording(false),
-                UiCmd::Edit(Edit::SetKey(1, KeyKind::Louder, Hotkey::parse("F9").ok()))
-            ]
-        );
-        assert!(c.recording.is_none());
-    }
-
-    #[test]
-    fn backspace_clears_and_escape_cancels_a_key() {
-        let mut c = ctl(group_screen(), Page::Group(1));
-        let (x, y) = center_of(&c, Hit::KeyChip(KeyKind::Mute));
-        c.mouse_down(x, y);
-        assert_eq!(
-            c.key(VK_BACK, 0).cmds,
-            vec![
-                UiCmd::Recording(false),
-                UiCmd::Edit(Edit::SetKey(1, KeyKind::Mute, None))
-            ]
-        );
-        c.mouse_down(x, y);
-        assert_eq!(
-            c.key(VK_ESCAPE, 0).cmds,
-            vec![UiCmd::Recording(false), UiCmd::Refresh]
-        );
-    }
-
-    #[test]
-    fn renames_by_typing() {
-        let mut c = ctl(group_screen(), Page::Group(1));
-        let (x, y) = center_of(&c, Hit::NameField);
-        c.mouse_down(x, y);
-        assert_eq!(c.editing_name.as_deref(), Some("Discord"));
-        for _ in 0..7 {
-            c.key(VK_BACK, 0);
-        }
-        for ch in "Voice;🎧".chars() {
-            c.char(ch);
-        }
-        assert_eq!(c.editing_name.as_deref(), Some("Voice🎧"), "; is left out");
-        let out = c.key(VK_RETURN, 0);
-        assert_eq!(out.cmds[0], UiCmd::Edit(Edit::Rename(1, "Voice🎧".into())));
-    }
-
-    #[test]
-    fn clicking_away_saves_the_name() {
-        let mut c = ctl(group_screen(), Page::Group(1));
-        let (x, y) = center_of(&c, Hit::NameField);
-        c.mouse_down(x, y);
-        c.char('!');
-        let out = c.mouse_down(1.0, 1.0);
-        assert!(out
-            .cmds
-            .contains(&UiCmd::Edit(Edit::Rename(1, "Discord!".into()))));
-    }
-
-    #[test]
-    fn delete_needs_two_clicks() {
-        let mut c = ctl(group_screen(), Page::Group(1));
-        let (x, y) = center_of(&c, Hit::DeleteGroup);
-        assert_eq!(c.mouse_down(x, y).cmds, vec![UiCmd::Refresh]);
-        assert!(c.confirm_delete);
-        // The screen redraws with the confirm button; it's still under the pointer.
-        if let Some(Screen::Group(g)) = &mut c.screen {
-            g.confirm_delete = true;
-        }
-        c.relayout(&Approx);
-        let (x, y) = center_of(&c, Hit::DeleteGroup);
-        let out = c.mouse_down(x, y);
-        assert_eq!(out.cmds[0], UiCmd::Edit(Edit::Delete(1)));
-        assert_eq!(c.page, Page::Groups);
-    }
-
-    #[test]
-    fn slider_drag() {
-        let mut c = ctl(mixer_screen(), Page::Mixer);
-        let t = c.layout.as_ref().unwrap().track(Slot::Group(0)).unwrap();
-        let out = c.mouse_down(t.x + t.w * 0.25, t.center_y());
-        assert_eq!(out.capture, Some(true));
-        assert!(
-            matches!(out.cmds[0], UiCmd::SetLevel(Slot::Group(0), v) if (v - 0.25).abs() < 0.01)
-        );
-        let out = c.mouse_move(t.x + t.w * 2.0, t.center_y() + 80.0, &Approx);
-        assert_eq!(
-            out.cmds,
-            vec![UiCmd::SetLevel(Slot::Group(0), 1.0)],
-            "dragging past the end and off the track still works"
-        );
-        let out = c.mouse_up();
-        assert_eq!(out.capture, Some(false));
-        assert_eq!(out.cmds, vec![UiCmd::EndDrag(Slot::Group(0), 1.0)]);
-    }
-
-    #[test]
-    fn wheel_steps_per_notch() {
-        let mut c = ctl(mixer_screen(), Page::Mixer);
-        let t = c.layout.as_ref().unwrap().track(Slot::Group(0)).unwrap();
-        let (x, y) = (t.x + 10.0, t.center_y());
-        let mut steps = 0;
-        for _ in 0..12 {
-            steps += c.wheel(x, y, 30).cmds.len();
-        }
-        assert_eq!(steps, 3, "360 units of touchpad scroll = 3 notches");
-        assert_eq!(
-            c.wheel(x, y, -120).cmds,
-            vec![UiCmd::Wheel(Slot::Group(0), false)]
-        );
-    }
-
-    #[test]
-    fn escape_walks_back_then_closes() {
-        let mut c = ctl(group_screen(), Page::Group(1));
-        c.key(VK_ESCAPE, 0);
-        assert_eq!(c.page, Page::Groups);
-        c.key(VK_ESCAPE, 0);
-        assert_eq!(c.page, Page::Mixer);
-        assert!(c.key(VK_ESCAPE, 0).close);
-        assert!(!c.key(b'A' as u32, 0).handled);
-    }
-
-    #[test]
-    fn hover_and_cursor() {
-        let mut c = ctl(group_screen(), Page::Group(1));
-        let (x, y) = center_of(&c, Hit::NameField);
-        assert!(c.mouse_move(x, y, &Approx).redraw);
-        assert_eq!(c.cursor(), Cursor::Text);
-        assert!(
-            !c.mouse_move(x, y, &Approx).redraw,
-            "no repaint when nothing changed"
-        );
-        let (x, y) = center_of(&c, Hit::Back);
-        c.mouse_move(x, y, &Approx);
-        assert_eq!(c.cursor(), Cursor::Hand);
-        assert!(c.mouse_leave(&Approx).redraw);
-        assert_eq!(c.cursor(), Cursor::Arrow);
-    }
-
-    #[test]
-    fn list_page_picks_and_goes_back() {
-        let mut c = ctl(group_screen(), Page::Group(1));
-        let cmds = c.open_picker(Pick::App(1));
-        assert_eq!(c.page, Page::Picker(Pick::App(1)));
-        assert!(cmds.contains(&UiCmd::Refresh));
-        let picker = Screen::Picker(PickerView {
-            title: "Add an app".into(),
-            items: vec![
-                PickItem {
-                    label: "Game".into(),
-                    detail: "Playing now".into(),
-                    selected: false,
-                },
-                PickItem {
-                    label: "Spotify".into(),
-                    detail: String::new(),
-                    selected: false,
-                },
-            ],
-            empty: String::new(),
-        });
-        c.set_screen(picker, &Approx);
-        let (x, y) = center_of(&c, Hit::Pick(1));
-        let out = c.mouse_down(x, y);
-        assert_eq!(out.cmds[0], UiCmd::Picked(Pick::App(1), 1));
-        assert_eq!(c.page, Page::Group(1), "back to the group after picking");
-
-        c.open_picker(Pick::Output);
-        c.key(VK_ESCAPE, 0);
-        assert_eq!(
-            c.page,
-            Page::Group(1),
-            "Esc goes back to where the list was opened"
-        );
-    }
-
-    #[test]
-    fn mute_clicks_and_wheel_turns_act_like_hotkeys() {
-        use crate::core::config::{Action, Target};
-        assert_eq!(
-            UiCmd::Wheel(Slot::Group(1), true).as_action(),
-            Some(Action::Up(Target::Group(1)))
-        );
-        assert_eq!(
-            UiCmd::Wheel(Slot::Mirror, false).as_action(),
-            Some(Action::Down(Target::Mirror))
-        );
-        assert_eq!(
-            UiCmd::ToggleMute(Slot::Group(0)).as_action(),
-            Some(Action::ToggleMute(Target::Group(0)))
-        );
-        assert_eq!(UiCmd::Wheel(Slot::Start, true).as_action(), None);
-        assert_eq!(UiCmd::Refresh.as_action(), None);
-    }
-
-    #[test]
-    fn commands_name_the_group_they_change() {
-        assert_eq!(UiCmd::SetLevel(Slot::Group(2), 0.5).group(), Some(2));
-        assert_eq!(UiCmd::AddAppMenu(4).group(), Some(4));
-        assert_eq!(UiCmd::SetLevel(Slot::Mirror, 0.5).group(), None);
-        assert_eq!(percent(0.456), 46);
-        assert_eq!(percent(1.7), 100);
-    }
-
-    #[test]
-    fn double_clicking_a_group_opens_its_settings() {
-        let mut c = ctl(mixer_screen(), Page::Mixer);
-        let (x, y) = center_of(&c, Hit::Card(Slot::Group(0)));
-        c.mouse_down(x, y);
-        assert_eq!(c.page, Page::Mixer, "one click only selects");
-        let out = c.double_click(x, y);
-        assert_eq!(c.page, Page::Group(0));
-        assert_eq!(out.cmds, vec![UiCmd::Refresh]);
-    }
-
-    #[test]
-    fn double_clicks_are_quick_and_in_one_place() {
-        let mut d = DoubleClicks::default();
-        let t = Instant::now();
-        assert!(!d.is_double(t, 10.0, 10.0));
-        assert!(d.is_double(t + Duration::from_millis(300), 12.0, 11.0));
-        assert!(
-            !d.is_double(t + Duration::from_millis(400), 12.0, 11.0),
-            "a third click starts again"
-        );
-        assert!(
-            !d.is_double(t + Duration::from_millis(1200), 12.0, 11.0),
-            "too slow"
-        );
-        assert!(
-            !d.is_double(t + Duration::from_millis(1300), 40.0, 11.0),
-            "moved away"
-        );
-    }
-
-    #[test]
-    fn dual_output_with_no_device_asks_for_one_first() {
-        let mut screen = mixer_screen();
-        if let Screen::Mixer(m) = &mut screen {
-            m.mirror.device = None;
-        }
-        let mut c = ctl(screen, Page::Mixer);
-        let (x, y) = center_of(&c, Hit::MirrorSwitch);
-        let out = c.mouse_down(x, y);
-        assert_eq!(out.cmds, vec![UiCmd::MirrorDeviceMenu]);
-    }
-
-    #[test]
-    fn a_list_page_goes_back_where_it_was_opened() {
-        let mut c = ctl(mixer_screen(), Page::Settings);
-        c.open_picker(Pick::MirrorDevice);
-        c.key(VK_ESCAPE, 0);
-        assert_eq!(c.page, Page::Settings);
-        c.page = Page::Mixer;
-        c.open_picker(Pick::Output);
-        c.key(VK_ESCAPE, 0);
-        assert_eq!(c.page, Page::Mixer);
-    }
-
-    #[test]
-    fn an_unchanged_screen_needs_no_redraw() {
-        let mut c = ctl(mixer_screen(), Page::Mixer);
-        assert!(!c.set_screen(mixer_screen(), &Approx));
-        c.set_theme(Theme::LIGHT);
-        assert!(
-            c.set_screen(mixer_screen(), &Approx),
-            "a new theme draws again"
-        );
-    }
-
-    #[test]
-    fn dragging_sends_a_level_only_when_the_percent_changes() {
-        let mut c = ctl(mixer_screen(), Page::Mixer);
-        let (x, y) = center_of(&c, Hit::Slider(Slot::Group(0)));
-        c.mouse_down(x, y);
-        let sent: usize = (0..40)
-            .map(|i| c.mouse_move(x + i as f32 * 0.1, y, &Approx).cmds.len())
-            .sum();
-        assert!(sent <= 2, "4 pixels moved, {sent} levels sent");
-    }
-
-    #[test]
-    fn the_wheel_moves_the_start_level() {
-        let mut screen = group_screen();
-        if let Screen::Group(g) = &mut screen {
-            g.start = Some(0.5);
-        }
-        let mut c = ctl(screen, Page::Group(1));
-        let (x, y) = center_of(&c, Hit::Slider(Slot::Start));
-        let out = c.wheel(x, y, 120);
-        assert_eq!(out.cmds.len(), 1);
-        assert!(matches!(
-            out.cmds[0],
-            UiCmd::Edit(Edit::SetStartLevel(1, Some(_)))
-        ));
-    }
-
-    fn settings_with_app_id_box(saved: &str) -> Screen {
-        Screen::Settings(SettingsView {
-            output: "Headphones".into(),
-            mirror_device: None,
-            follow_headphones: false,
-            start_at_login: false,
-            startup_title: "Start with Windows".into(),
-            popup: true,
-            version: String::new(),
-            message: None,
-            updates: UpdatesView {
-                auto: true,
-                status: String::new(),
-                action: None,
-                error: false,
-            },
-            discord: DiscordView {
-                on: true,
-                title: "Connect Discord".into(),
-                text: String::new(),
-                hint: None,
-                connected: false,
-                error: false,
-                field: Some(AppIdField {
-                    text: saved.into(),
-                    editing: false,
-                }),
-            },
-        })
-    }
-
-    #[test]
-    fn an_application_id_is_typed_or_pasted_and_saved() {
-        let mut c = ctl(settings_with_app_id_box("12"), Page::Settings);
-        let (x, y) = center_of(&c, Hit::AppIdField);
-        c.mouse_down(x, y);
-        assert_eq!(c.editing_app_id.as_deref(), Some("12"));
-        assert!(c.typing());
-        c.char('3');
-        c.char('x');
-        assert_eq!(c.editing_app_id.as_deref(), Some("123"), "only digits");
-        let out = c.key(0x56, crate::core::hotkey::MOD_CONTROL);
-        assert_eq!(out.cmds, vec![UiCmd::Paste]);
-        c.paste(" Application ID: 4567\n");
-        assert_eq!(c.editing_app_id.as_deref(), Some("1234567"));
-        let out = c.key(VK_RETURN, 0);
-        assert!(out
-            .cmds
-            .contains(&UiCmd::Edit(Edit::SetDiscordApp("1234567".into()))));
-        assert!(!c.typing());
-    }
-
-    #[test]
-    fn closing_keeps_a_typed_application_id_and_ignores_an_untouched_one() {
-        let mut c = ctl(settings_with_app_id_box("12"), Page::Settings);
-        let (x, y) = center_of(&c, Hit::AppIdField);
-        c.mouse_down(x, y);
-        assert!(!c.close().iter().any(|m| matches!(m, UiCmd::Edit(_))));
-        assert!(!c.typing(), "nothing left half typed when it opens again");
-        let mut c = ctl(settings_with_app_id_box("12"), Page::Settings);
-        c.mouse_down(x, y);
-        c.char('3');
-        assert!(c
-            .close()
-            .contains(&UiCmd::Edit(Edit::SetDiscordApp("123".into()))));
-    }
-
-    #[test]
-    fn the_discord_switch_flips() {
-        let mut c = ctl(settings_with_app_id_box(""), Page::Settings);
-        let (x, y) = center_of(&c, Hit::DiscordSwitch);
-        let out = c.mouse_down(x, y);
-        assert!(out.cmds.contains(&UiCmd::Edit(Edit::SetDiscord(false))));
-    }
-}
+mod tests;
