@@ -2,7 +2,7 @@
 //! session against a stand-in Discord.
 
 use super::members::CATCH_UP;
-use super::output::MainOutputs;
+use super::output::{plan, MainOutputs};
 #[cfg(unix)]
 use super::wire::{encode, read_frame, OP_FRAME, OP_HANDSHAKE};
 use super::worker::offline;
@@ -571,4 +571,76 @@ fn the_main_output_remembers_the_ones_before() {
     let before: Vec<&str> = mains.before.iter().map(|d| d.id.as_str()).collect();
     assert_eq!(before, vec!["2"]);
     assert!(mains.unseen);
+}
+
+#[test]
+fn the_log_says_where_discord_s_voice_plays() {
+    let speakers = windows("{w.spk}", "Speakers (Realtek(R) Audio)");
+    let nova = windows("{w.nova}", "Headphones (Arctis Nova 5)");
+    let mut mains = MainOutputs::default();
+    let (to, line) = plan(&voice("vm"), &mains);
+    assert_eq!(to, None);
+    assert!(
+        line.ends_with("VoiceMeeter Input (VB-Audio VoiceMeeter VAIO)"),
+        "{line}"
+    );
+    mains.is(speakers);
+    let (to, line) = plan(&voice("vm"), &mains);
+    assert_eq!(to.map(|d| d.id), Some("spk".to_string()));
+    assert!(line.contains("moved from VoiceMeeter Input"), "{line}");
+    let (to, line) = plan(&voice("spk"), &mains);
+    assert_eq!(
+        (to, line.as_str()),
+        (
+            None,
+            "Discord: its voice output is Speakers (Realtek(R) Audio)"
+        )
+    );
+    let (_, line) = plan(&voice("default"), &mains);
+    assert!(
+        line.contains("Default, which plays on the main output (Speakers"),
+        "{line}"
+    );
+    mains.is(nova);
+    let (_, line) = plan(&voice("jabra"), &mains);
+    assert!(
+        line.contains("stays on Headset Earphone (Jabra Evolve), chosen in Discord"),
+        "{line}"
+    );
+    assert!(line.contains("Discord offers: Default, Speakers"), "{line}");
+    let (to, _) = plan(&voice("spk"), &mains);
+    assert_eq!(to.map(|d| d.id), Some("nova".to_string()));
+}
+
+#[test]
+fn discord_s_voice_settings_are_read_from_its_answer() {
+    let answer = json!({"output": {"device_id": "spk", "available_devices": [
+        {"id": "default", "name": "Default"}, {"id": "spk"}, {"name": "no id"}
+    ]}});
+    let voice = VoiceOutput::from_settings(&answer);
+    assert_eq!(
+        voice
+            .as_ref()
+            .map(|v| (v.device_id.as_str(), v.devices.len())),
+        Some(("spk", 2))
+    );
+    assert_eq!(voice.map(|v| v.current_name()), Some(String::new()));
+    assert_eq!(VoiceOutput::from_settings(&json!({"input": {}})), None);
+    let unknown = VoiceOutput {
+        device_id: "gone".into(),
+        devices: vec![],
+    };
+    assert_eq!(unknown.current_name(), "gone");
+    assert_eq!(unknown.entry_for(&windows("", "")), None);
+}
+
+#[test]
+fn the_main_output_is_kept_for_a_link_that_starts_later() {
+    let mut discord = Discord::default();
+    let speakers = windows("{w.spk}", "Speakers (Realtek(R) Audio)");
+    discord.follow_output(Some(speakers.clone()));
+    discord.follow_output(Some(speakers.clone()));
+    assert_eq!(discord.main, Some(speakers));
+    discord.follow_output(None);
+    assert_eq!(discord.main, None);
 }

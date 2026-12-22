@@ -1,7 +1,7 @@
 //! The background thread: keeps the connection, reads the voice channel,
 //! carries out volume changes in order, and signs in.
 
-use super::output::MainOutputs;
+use super::output::{plan, MainOutputs};
 use super::*;
 
 /// Why a kept sign-in couldn't be renewed.
@@ -212,47 +212,15 @@ impl Worker {
             self.log("Discord: its voice settings have no output device".into());
             return Ok(false);
         };
-        let Some(main) = &mains.now else {
-            self.log(format!(
-                "Discord: its voice output is {}",
-                voice.current_name()
-            ));
+        let (to, line) = plan(&voice, mains);
+        let Some(to) = to else {
+            self.log(line);
             return Ok(true);
-        };
-        let to = match next_output(&voice, main, &mains.before) {
-            OutputMove::OnDefault => {
-                self.log(format!(
-                    "Discord: its voice output is Default, which plays on the main output ({})",
-                    main.name
-                ));
-                return Ok(true);
-            }
-            OutputMove::AlreadyThere => {
-                self.log(format!(
-                    "Discord: its voice output is {}",
-                    voice.current_name()
-                ));
-                return Ok(true);
-            }
-            OutputMove::ChosenInDiscord => {
-                self.log(format!(
-                    "Discord: its voice output stays on {}, chosen in Discord; the main output is {}. Discord offers: {}",
-                    voice.current_name(),
-                    main.name,
-                    voice.offered()
-                ));
-                return Ok(true);
-            }
-            OutputMove::To(to) => to,
         };
         let set = json!({ "output": { "device_id": to.id } });
         match rpc.call("SET_VOICE_SETTINGS", set) {
             Ok(_) => {
-                self.log(format!(
-                    "Discord: its voice output moved from {} to {}, following the main output",
-                    voice.current_name(),
-                    to.name
-                ));
+                self.log(line);
                 Ok(true)
             }
             Err(CallError::Discord(e)) => {

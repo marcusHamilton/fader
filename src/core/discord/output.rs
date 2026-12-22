@@ -152,6 +152,40 @@ pub fn next_output(voice: &VoiceOutput, main: &DeviceInfo, before: &[DeviceInfo]
     OutputMove::To(target.cloned().unwrap_or_else(|| voice.default_entry()))
 }
 
+/// What to do with Discord's voice output now: the device to move it to,
+/// if any, and the log line that says where it plays (once moved).
+pub(super) fn plan(voice: &VoiceOutput, mains: &MainOutputs) -> (Option<DeviceInfo>, String) {
+    let current = voice.current_name();
+    let Some(main) = &mains.now else {
+        return (None, format!("Discord: its voice output is {current}"));
+    };
+    match next_output(voice, main, &mains.before) {
+        OutputMove::OnDefault => (
+            None,
+            format!(
+                "Discord: its voice output is Default, which plays on the main output ({})",
+                main.name
+            ),
+        ),
+        OutputMove::AlreadyThere => (None, format!("Discord: its voice output is {current}")),
+        OutputMove::ChosenInDiscord => (
+            None,
+            format!(
+                "Discord: its voice output stays on {current}, chosen in Discord; the main output is {}. Discord offers: {}",
+                main.name,
+                voice.offered()
+            ),
+        ),
+        OutputMove::To(to) => {
+            let line = format!(
+                "Discord: its voice output moved from {current} to {}, following the main output",
+                to.name
+            );
+            (Some(to), line)
+        }
+    }
+}
+
 /// The main output as Fader last heard it, and the ones before it.
 #[derive(Debug, Default)]
 pub(super) struct MainOutputs {
