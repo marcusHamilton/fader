@@ -16,6 +16,7 @@
 //! carries out volume changes in order.
 
 mod curve;
+mod groups;
 mod members;
 mod signin;
 mod status;
@@ -25,6 +26,7 @@ mod wire;
 mod worker;
 
 pub use curve::*;
+pub use groups::CatchUp;
 pub use members::*;
 pub use status::*;
 use worker::Worker;
@@ -287,7 +289,7 @@ impl Discord {
 
     /// People whose volume or mute changed in Discord itself since the
     /// last call: their groups take that level.
-    pub fn take_changed(&self) -> Vec<Member> {
+    fn take_changed(&self) -> Vec<Member> {
         self.link
             .as_ref()
             .map(|l| std::mem::take(&mut lock(&l.shared).changed))
@@ -296,7 +298,7 @@ impl Discord {
 
     /// People who joined since the last call: they take their group's
     /// level, as an app that starts does.
-    pub fn take_joined(&self) -> Vec<Member> {
+    fn take_joined(&self) -> Vec<Member> {
         self.link
             .as_ref()
             .map(|l| std::mem::take(&mut lock(&l.shared).joined))
@@ -304,7 +306,7 @@ impl Discord {
     }
 
     /// Popup lines and log lines since the last call.
-    pub fn take_news(&self) -> (Vec<String>, Vec<String>) {
+    fn take_news(&self) -> (Vec<String>, Vec<String>) {
         match &self.link {
             Some(link) => (link.take_news(), link.take_log()),
             None => (Vec::new(), Vec::new()),

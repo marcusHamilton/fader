@@ -548,40 +548,17 @@ impl App {
         let config = &self.settings.config.discord;
         self.discord
             .sync(config, &self.settings.path, win_update::fetch, again);
-        let (news, lines) = self.discord.take_news();
-        for line in lines {
+        let news = self
+            .discord
+            .catch_up(&self.settings.config, &mut self.levels);
+        for line in news.log {
             log(line);
         }
-        for line in news {
+        for line in news.popups {
             self.tray.notify("Discord", &line, false);
         }
-        // Someone joining takes their group's level, as an app that starts does.
-        let joined = self.discord.take_joined();
-        for (m, level, muted) in
-            screens::discord_start_levels(&self.settings.config, &self.levels, joined)
-        {
-            log(format!(
-                "Discord: {} joined; set to their group's {}%",
-                m.shown,
-                percent(level)
-            ));
-            self.discord.set(&m, level, muted);
-        }
-        // A volume or mute changed in Discord itself becomes its group's
-        // level, so the slider shows it and the next hotkey step starts there.
-        let changed = self.discord.take_changed();
-        let adopted =
-            screens::adopt_discord_levels(&self.settings.config, &mut self.levels, &changed);
-        for m in &changed {
-            log(format!(
-                "Discord: {} is at {}%{} in Discord",
-                m.shown,
-                (m.level * 100.0).round(),
-                if m.muted { ", muted" } else { "" }
-            ));
-        }
         let members = self.discord.members();
-        if members != self.shown_members || adopted {
+        if members != self.shown_members || news.levels_changed {
             self.shown_members = members;
             self.refresh_flyout();
         }
