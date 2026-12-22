@@ -75,15 +75,79 @@ impl Member {
     }
 }
 
-/// Discord's volume for someone (0–200, 100 normal) as a Fader level. Above
-/// 100% shows as full, since a group's slider stops at Discord's normal.
-pub fn level_from_volume(volume: f64) -> f32 {
-    (volume.clamp(0.0, 100.0) / 100.0) as f32
+// Discord's User Volume slider isn't the volume itself. Over RPC a
+// person's volume is an amplitude (100 is normal, 200 the most), while the
+// slider shows a loudness on a decibel scale, the way Discord's own
+// "perceptual" library maps them: slider s% plays at 20·log10(amplitude) =
+// RANGE·(s − 100%) dB. Fader shows and sets the slider's number, so its
+// percent and Discord's always agree.
+
+/// How many decibels the slider spans from 100% down to just above 0%.
+const SLIDER_RANGE_DB: f64 = 26.8;
+/// How many decibels the slider adds from 100% up to 200%.
+const SLIDER_BOOST_DB: f64 = 6.0;
+
+/// Where Discord's User Volume slider sits (1.0 = 100%) for a volume as
+/// RPC gives it (an amplitude, 100 = normal).
+pub fn slider_from_volume(volume: f64) -> f64 {
+    if volume <= 0.0 {
+        return 0.0;
+    }
+    let db = 20.0 * (volume / 100.0).log10();
+    if db > 0.0 {
+        1.0 + db / SLIDER_BOOST_DB
+    } else {
+        (1.0 + db / SLIDER_RANGE_DB).max(0.0)
+    }
 }
 
-/// A Fader level as Discord's volume for someone.
-pub fn volume_from_level(level: f32) -> u32 {
-    (level.clamp(0.0, 1.0) * 100.0).round() as u32
+/// The volume to send over RPC for a slider position (1.0 = 100%).
+pub fn volume_from_slider(slider: f64) -> f64 {
+    if slider <= 0.0 {
+        return 0.0;
+    }
+    let db = if slider > 1.0 {
+        (slider - 1.0) * SLIDER_BOOST_DB
+    } else {
+        (slider - 1.0) * SLIDER_RANGE_DB
+    };
+    100.0 * 10f64.powf(db / 20.0)
+}
+
+/// Someone's Discord volume as a Fader level: the slider's own percent,
+/// whole, so a hotkey step lands on the number Discord shows. Above 100%
+/// shows as full, since a group's slider stops at Discord's normal.
+pub fn level_from_volume(volume: f64) -> f32 {
+    let percent = (slider_from_volume(volume) * 100.0).round();
+    (percent.clamp(0.0, 100.0) / 100.0) as f32
+}
+
+/// The volume to send Discord for a Fader level: exact, to two decimals,
+/// so reading it back gives the same percent. 0 stays silent.
+pub fn volume_from_level(level: f32) -> f64 {
+    let want = (level.clamp(0.0, 1.0) as f64 * 100.0).round() / 100.0;
+    (volume_from_slider(want) * 100.0).round() / 100.0
+}
+
+/// The same as a whole number, for a Discord that only takes whole volumes
+/// (its documentation says so; the app may be kinder). Whole volumes are
+/// coarse at the quiet end, so this is the one Discord shows nearest the
+/// level, and never silence for a level above 0.
+pub fn whole_volume_from_level(level: f32) -> u32 {
+    let want = (level.clamp(0.0, 1.0) as f64 * 100.0).round();
+    if want == 0.0 {
+        return 0;
+    }
+    let exact = volume_from_slider(want / 100.0);
+    let shown = |v: u32| (slider_from_volume(v as f64) * 100.0).round();
+    // Nearest in what Discord shows, then nearest to the exact volume.
+    let miss = |v: u32| ((shown(v) - want).abs(), (v as f64 - exact).abs());
+    (1..=100)
+        .min_by(|a, b| {
+            let (x, y) = (miss(*a), miss(*b));
+            x.0.total_cmp(&y.0).then(x.1.total_cmp(&y.1))
+        })
+        .unwrap_or(1)
 }
 
 /// Who is in your voice channel, from Discord's answer to
@@ -543,6 +607,9 @@ impl Worker {
         self.set_status(Status::Connected);
         self.log("Discord: connected".into());
         let mut next_read = Instant::now();
+        // Whether this Discord turned down an exact volume, so only whole
+        // ones are sent from then on.
+        let mut whole_only = false;
         loop {
             if Instant::now() >= next_read {
                 match rpc.call("GET_SELECTED_VOICE_CHANNEL", json!({})) {
@@ -561,15 +628,44 @@ impl Worker {
                 return Ended::Quit;
             };
             for c in changes {
-                let args = json!({
-                    "user_id": c.id,
-                    "volume": volume_from_level(c.level),
-                    "mute": c.muted,
-                });
-                if let Err(e) = rpc.call("SET_USER_VOICE_SETTINGS", args) {
+                if let Err(e) = self.set_volume(&mut rpc, &c, &mut whole_only) {
                     return Ended::Problem(e.lost("Setting a volume"));
                 }
             }
+        }
+    }
+
+    /// Sets one person's volume and mute. An exact volume goes first; if
+    /// Discord turns it down, whole volumes are used from then on.
+    fn set_volume(
+        &self,
+        rpc: &mut Rpc,
+        c: &Change,
+        whole_only: &mut bool,
+    ) -> Result<Value, CallError> {
+        let whole = json!({
+            "user_id": c.id,
+            "volume": whole_volume_from_level(c.level),
+            "mute": c.muted,
+        });
+        if *whole_only {
+            return rpc.call("SET_USER_VOICE_SETTINGS", whole);
+        }
+        let exact = json!({
+            "user_id": c.id,
+            "volume": volume_from_level(c.level),
+            "mute": c.muted,
+        });
+        match rpc.call("SET_USER_VOICE_SETTINGS", exact) {
+            Err(CallError::Discord(e)) => {
+                self.log(format!(
+                    "Discord: exact volumes refused ({}), using whole ones",
+                    e.message
+                ));
+                *whole_only = true;
+                rpc.call("SET_USER_VOICE_SETTINGS", whole)
+            }
+            answer => answer,
         }
     }
 
@@ -707,7 +803,7 @@ mod tests {
         assert_eq!(m.len(), 2);
         assert_eq!(m[0].shown, "DJ");
         assert_eq!(m[0].exe(), "discord:Jockie Music");
-        assert_eq!((m[0].level, m[0].muted), (0.5, true));
+        assert_eq!((m[0].level, m[0].muted), (level_from_volume(50.0), true));
         assert_eq!((m[1].shown.as_str(), m[1].level), ("Sam", 1.0));
         assert!(members_of(&Value::Null, "1").is_empty());
     }
@@ -762,12 +858,118 @@ mod tests {
         assert!(!Status::Reconnecting.stopped());
     }
 
+    /// A Discord that only takes whole volumes still gets one, and keeps
+    /// getting them without asking twice.
+    #[cfg(unix)]
+    #[test]
+    fn a_discord_that_wants_whole_volumes_gets_them() {
+        use std::os::unix::net::UnixStream;
+        let Ok((ours, mut theirs)) = UnixStream::pair() else {
+            panic!("no socket pair")
+        };
+        let sent = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let log = sent.clone();
+        std::thread::spawn(move || {
+            while let Ok((op, frame)) = read_frame(&mut theirs) {
+                if op == OP_HANDSHAKE {
+                    let _ = theirs.write_all(&encode(OP_FRAME, &json!({"evt": "READY"})));
+                    continue;
+                }
+                let volume = &frame["args"]["volume"];
+                let answer = if volume.is_u64() {
+                    json!({"nonce": frame["nonce"], "data": {}})
+                } else {
+                    json!({"nonce": frame["nonce"], "evt": "ERROR",
+                           "data": {"code": 4000, "message": "volume must be an integer"}})
+                };
+                log.lock().map(|mut l| l.push(frame.clone())).ok();
+                let _ = theirs.write_all(&encode(OP_FRAME, &answer));
+            }
+        });
+        let Ok(mut rpc) = Rpc::handshake(Box::new(ours), "1") else {
+            panic!("handshake failed")
+        };
+        let (_orders, inbox) = mpsc::channel();
+        let worker = Worker {
+            settings: LinkSettings {
+                client_id: "1".into(),
+                built_in: false,
+                redirect: String::new(),
+                dir: PathBuf::new(),
+            },
+            http: |_| Err("no network in tests".into()),
+            connect: || Err(io::ErrorKind::NotFound.into()),
+            shared: Arc::new(Mutex::new(Shared {
+                status: Status::Connected,
+                members: Vec::new(),
+                news: Vec::new(),
+                log: Vec::new(),
+            })),
+            inbox,
+        };
+        let change = |level| Change {
+            id: "2".into(),
+            level,
+            muted: false,
+        };
+        let mut whole_only = false;
+        assert!(worker
+            .set_volume(&mut rpc, &change(0.5), &mut whole_only)
+            .is_ok());
+        assert!(whole_only);
+        assert!(worker
+            .set_volume(&mut rpc, &change(0.6), &mut whole_only)
+            .is_ok());
+        let volumes: Vec<Value> = sent
+            .lock()
+            .map(|l| l.iter().map(|f| f["args"]["volume"].clone()).collect())
+            .unwrap_or_default();
+        assert_eq!(
+            volumes,
+            vec![
+                json!(volume_from_level(0.5)),
+                json!(whole_volume_from_level(0.5)),
+                json!(whole_volume_from_level(0.6)),
+            ],
+            "one exact try, then whole volumes only"
+        );
+    }
+
     #[test]
     fn levels_map_to_discord_volumes() {
-        assert_eq!(volume_from_level(0.45), 45);
-        assert_eq!(volume_from_level(2.0), 100);
+        // Marcus's reading: Fader 67% showed as 87% on Discord's slider when
+        // Fader sent the slider number as the volume.
+        assert_eq!((slider_from_volume(67.0) * 100.0).round(), 87.0);
+        assert_eq!(volume_from_level(0.0), 0.0, "0 is silent");
+        assert_eq!(whole_volume_from_level(0.0), 0);
+        assert_eq!(level_from_volume(0.0), 0.0);
+        assert_eq!(volume_from_level(1.0), 100.0);
+        assert_eq!(whole_volume_from_level(1.0), 100);
+        assert_eq!(level_from_volume(100.0), 1.0);
+        // Above 100% in Discord shows as full in Fader.
         assert_eq!(level_from_volume(200.0), 1.0);
-        assert_eq!(level_from_volume(25.0), 0.25);
+        assert!((slider_from_volume(200.0) - 2.0).abs() < 0.01);
+        // Every whole percent survives a trip to Discord and back, so
+        // hotkey steps never drift or stick.
+        for pct in 0..=100 {
+            let level = pct as f32 / 100.0;
+            assert_eq!(level_from_volume(volume_from_level(level)), level, "{pct}%");
+            // Whole volumes come as near as they can, and never go silent.
+            let whole = whole_volume_from_level(level);
+            assert!(pct == 0 || whole > 0);
+            let back = level_from_volume(whole as f64);
+            let best = (1..=100u32)
+                .map(|v| (level_from_volume(v as f64) - level).abs())
+                .fold(f32::MAX, f32::min);
+            assert!(pct == 0 || (back - level).abs() <= best + 1e-6, "{pct}%");
+        }
+        // Steps of 5 move the slider by 5 every time.
+        let mut level = 1.0;
+        for want in (0..=95).rev().step_by(5) {
+            let next = crate::core::mixer::step_level(level, 5, false);
+            level = level_from_volume(volume_from_level(next));
+            assert_eq!((level * 100.0).round() as i32, want);
+        }
     }
 
     /// The whole link against a pretend Discord on a real socket: the
@@ -868,7 +1070,7 @@ mod tests {
             .find(|f| f["cmd"] == "SET_USER_VOICE_SETTINGS");
         assert_eq!(
             set.map(|f| f["args"].clone()),
-            Some(json!({"user_id": "2", "volume": 30, "mute": false}))
+            Some(json!({"user_id": "2", "volume": volume_from_level(0.3), "mute": false}))
         );
         let authorize = frames.iter().find(|f| f["cmd"] == "AUTHORIZE");
         assert_eq!(

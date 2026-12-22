@@ -163,8 +163,9 @@ volume as right-clicking them in Discord, so nobody else hears a change.
    one), click **Add app**, and pick the bot. It's listed under **Playing
    now**, beside your apps. Give the group its own keys.
 
-The bot's level in Fader is its volume in Discord, where 100% is Discord's
-normal. In the settings file a person is `"discord:<username>"`, as in
+The bot's level in Fader is the number on Discord's User Volume slider for
+them, so the two always match, and 100% is Discord's normal. If you turn
+someone above 100% in Discord, Fader shows them at 100%. In the settings file a person is `"discord:<username>"`, as in
 `apps = ["discord:rythm"]`. If Discord is closed, or the switch is off, a
 Discord group just shows as not playing; every other group and hotkey works
 as usual.
