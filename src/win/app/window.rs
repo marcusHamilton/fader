@@ -295,8 +295,8 @@ impl App {
             }
         }
         let muted = self.levels.get(g).is_some_and(|l| l.1);
-        if let Some(group) = self.settings.config.groups.get(g).cloned() {
-            self.levels.remember(&group, g, level, muted);
+        if let Some(group) = self.settings.config.groups.get(g) {
+            self.levels.remember(group, g, level, muted);
         }
     }
 

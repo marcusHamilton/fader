@@ -132,24 +132,17 @@ impl App {
             }
         };
         // Every app in the group lands on the same level and mute.
-        for &i in &plan.hits {
-            match list.get(i) {
-                Some(session) => {
-                    session.set_level(plan.level);
-                    if playing[i].muted != plan.mute {
-                        session.set_mute(plan.mute);
-                    }
-                }
-                // Past the apps come the people in Discord.
-                None => {
-                    if let Some(m) = members.get(i - list.len()) {
-                        self.discord.set(m, plan.level, plan.mute);
-                    }
-                }
+        for i in plan.apps(list.len()) {
+            list[i].set_level(plan.level);
+            if playing[i].muted != plan.mute {
+                list[i].set_mute(plan.mute);
             }
         }
-        if let Some(group) = config.groups.get(c).cloned() {
-            self.levels.remember(&group, c, plan.level, plan.mute);
+        for m in plan.people(list.len(), &members) {
+            self.discord.set(m, plan.level, plan.mute);
+        }
+        if let Some(group) = config.groups.get(c) {
+            self.levels.remember(group, c, plan.level, plan.mute);
         }
         let accent = config
             .groups

@@ -4,6 +4,7 @@
 
 use crate::core::config::{Action, AppRule, Config};
 use crate::core::controller::Controller;
+use crate::core::discord::Member;
 use crate::core::edit::{rule_label, KeyKind};
 use crate::core::mixer::{step_level, GroupLevels, Matcher, SessionInfo};
 use crate::core::view::{
@@ -73,6 +74,25 @@ pub struct GroupPlan {
     pub hits: Vec<usize>,
     pub level: f32,
     pub mute: bool,
+}
+
+impl GroupPlan {
+    /// The apps it reaches, as indexes into the app list. The playing list
+    /// holds `apps` apps, then the people in Discord.
+    pub fn apps(&self, apps: usize) -> impl Iterator<Item = usize> + '_ {
+        self.hits.iter().copied().filter(move |&i| i < apps)
+    }
+
+    /// The people in Discord it reaches, from the members after `apps` apps.
+    pub fn people<'m>(
+        &'m self,
+        apps: usize,
+        members: &'m [Member],
+    ) -> impl Iterator<Item = &'m Member> {
+        self.hits
+            .iter()
+            .filter_map(move |&i| i.checked_sub(apps).and_then(|m| members.get(m)))
+    }
 }
 
 /// Plans a hotkey, wheel or mute on group `c`. `Err` holds the label when

@@ -171,25 +171,21 @@ impl App {
         };
         // Every app in the group lands on the same level and mute, all at once.
         let changes: Vec<_> = plan
-            .hits
-            .iter()
-            .filter_map(|&i| {
-                let s = list.get(i)?;
+            .apps(list.len())
+            .map(|i| {
+                let s = &list[i];
                 let level = ((s.level - plan.level).abs() > 0.001).then_some(plan.level);
                 let mute = (s.muted != plan.mute).then_some(plan.mute);
-                Some((s.index, level, mute))
+                (s.index, level, mute)
             })
             .collect();
         pulse::set_streams(&changes);
-        // Past the apps come the people in Discord.
-        for &i in plan.hits.iter().filter(|&&i| i >= list.len()) {
-            if let Some(m) = members.get(i - list.len()) {
-                self.discord.set(m, plan.level, plan.mute);
-            }
+        for m in plan.people(list.len(), &members) {
+            self.discord.set(m, plan.level, plan.mute);
         }
         let (label, level, mute) = (plan.label, plan.level, plan.mute);
-        if let Some(group) = config.groups.get(c).cloned() {
-            self.levels.remember(&group, c, level, mute);
+        if let Some(group) = config.groups.get(c) {
+            self.levels.remember(group, c, level, mute);
         }
         (label, level_text(level, mute), Some(level))
     }
