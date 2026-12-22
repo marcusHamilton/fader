@@ -492,6 +492,7 @@ pub fn set_streams(changes: &[(u32, Option<f32>, Option<bool>)]) {
             log_once(&e);
         }
     }
+    cache::forget_all();
 }
 
 pub fn set_sink_level(name: &str, level: f32) -> Result<(), String> {

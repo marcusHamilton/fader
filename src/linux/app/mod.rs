@@ -81,6 +81,8 @@ struct App {
     settings: SettingsFile,
     levels: GroupLevels,
     follower: HeadphoneFollower,
+    /// Routes that failed, logged once each.
+    route_failures: HashSet<(String, String)>,
     /// Asks known headsets' dongles whether the headset is on.
     headsets: HeadsetWatch,
     /// Streams already given their group's start level.
@@ -244,6 +246,7 @@ impl App {
             settings,
             levels: GroupLevels::default(),
             follower: HeadphoneFollower::default(),
+            route_failures: HashSet::new(),
             headsets: HeadsetWatch::new(crate::linux::headset::open),
             seen: HashSet::new(),
             routed: HashMap::new(),
@@ -339,6 +342,18 @@ impl App {
         for line in news {
             notify("Discord", &line);
         }
+        // Someone joining takes their group's level, as an app that starts does.
+        let joined = self.discord.take_joined();
+        for (m, level, muted) in
+            screens::discord_start_levels(&self.settings.config, &self.levels, joined)
+        {
+            log(format!(
+                "Discord: {} joined; set to their group's {}%",
+                m.shown,
+                percent(level)
+            ));
+            self.discord.set(&m, level, muted);
+        }
         // A volume or mute changed in Discord itself becomes its group's
         // level, so the slider shows it and the next hotkey step starts there.
         let changed = self.discord.take_changed();
@@ -398,13 +413,23 @@ impl App {
                 continue;
             }
             match pulse::move_stream(stream.index, &device.id) {
-                Ok(()) => log(format!("{} now plays on {}", stream.info.exe, device.name)),
-                Err(e) => log(format!(
-                    "Couldn't send {} to {}: {e}",
-                    stream.info.exe, device.name
-                )),
+                Ok(()) => {
+                    log(format!("{} now plays on {}", stream.info.exe, device.name));
+                    self.routed.insert(stream.index, device.id.clone());
+                }
+                // Tried again next poll; logged once per app and device.
+                Err(e) => {
+                    if self
+                        .route_failures
+                        .insert((stream.info.exe.clone(), device.id.clone()))
+                    {
+                        log(format!(
+                            "Couldn't send {} to {}: {e}",
+                            stream.info.exe, device.name
+                        ));
+                    }
+                }
             }
-            self.routed.insert(stream.index, device.id.clone());
         }
     }
 
@@ -513,6 +538,13 @@ impl App {
     fn edit(&mut self, e: Edit) -> bool {
         let deleting = matches!(e, Edit::Delete(_));
         let added = matches!(e, Edit::AddGroup);
+        // The Discord link follows its switch at once, so off and on again
+        // quickly still tries again.
+        let discord = match e {
+            Edit::SetDiscord(on) => Some(on),
+            Edit::SetDiscordApp(_) => Some(true),
+            _ => None,
+        };
         let saved = match self.settings.save_edit(e) {
             Ok(s) => s,
             Err(msg) => {
@@ -536,6 +568,9 @@ impl App {
         }
         self.sync_startup();
         log("Settings saved from the window");
+        if let Some(again) = discord {
+            self.poll_discord(again);
+        }
         true
     }
 

@@ -555,6 +555,18 @@ impl App {
         for line in news {
             self.tray.notify("Discord", &line, false);
         }
+        // Someone joining takes their group's level, as an app that starts does.
+        let joined = self.discord.take_joined();
+        for (m, level, muted) in
+            screens::discord_start_levels(&self.settings.config, &self.levels, joined)
+        {
+            log(format!(
+                "Discord: {} joined; set to their group's {}%",
+                m.shown,
+                percent(level)
+            ));
+            self.discord.set(&m, level, muted);
+        }
         // A volume or mute changed in Discord itself becomes its group's
         // level, so the slider shows it and the next hotkey step starts there.
         let changed = self.discord.take_changed();
@@ -711,6 +723,13 @@ impl App {
     fn edit(&mut self, e: Edit) -> bool {
         let deleting = matches!(e, Edit::Delete(_));
         let added = matches!(e, Edit::AddGroup);
+        // The Discord link follows its switch at once, so off and on again
+        // quickly still tries again.
+        let discord = match e {
+            Edit::SetDiscord(on) => Some(on),
+            Edit::SetDiscordApp(_) => Some(true),
+            _ => None,
+        };
         let saved = match self.settings.save_edit(e) {
             Ok(s) => s,
             Err(msg) => {
@@ -739,6 +758,9 @@ impl App {
             self.register_hotkeys();
         }
         self.sync_startup();
+        if let Some(again) = discord {
+            self.poll_discord(again);
+        }
         log("Settings saved from the window");
         true
     }

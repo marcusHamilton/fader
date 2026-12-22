@@ -292,6 +292,19 @@ impl Controller {
         }
     }
 
+    /// Like finish_app_id, but only saves an ID that differs from the one
+    /// shown, so clicking the box and leaving changes nothing.
+    fn leave_app_id(&mut self, cmds: &mut Vec<UiCmd>) {
+        let shown = match &self.screen {
+            Some(Screen::Settings(v)) => v.discord.field.as_ref().map(|f| f.text.clone()),
+            _ => None,
+        };
+        if self.editing_app_id.as_ref() == shown.as_ref().or(Some(&String::new())) {
+            self.editing_app_id = None;
+        }
+        self.finish_app_id(cmds);
+    }
+
     /// Whether typed keys go to a text field, so the app sends them here.
     pub fn typing(&self) -> bool {
         self.recording.is_none() && (self.editing_name.is_some() || self.editing_app_id.is_some())
@@ -307,6 +320,7 @@ impl Controller {
 
     fn go(&mut self, page: Page, cmds: &mut Vec<UiCmd>) {
         self.finish_editing(cmds);
+        self.leave_app_id(cmds);
         if self.recording.take().is_some() {
             cmds.push(UiCmd::Recording(false));
         }
@@ -333,6 +347,8 @@ impl Controller {
     pub fn close(&mut self) -> Vec<UiCmd> {
         let mut cmds = Vec::new();
         self.finish_editing(&mut cmds);
+        // A typed Application ID is kept, as Enter would.
+        self.leave_app_id(&mut cmds);
         if self.recording.take().is_some() {
             cmds.push(UiCmd::Recording(false));
         }
@@ -1160,6 +1176,21 @@ mod tests {
             .cmds
             .contains(&UiCmd::Edit(Edit::SetDiscordApp("1234567".into()))));
         assert!(!c.typing());
+    }
+
+    #[test]
+    fn closing_keeps_a_typed_application_id_and_ignores_an_untouched_one() {
+        let mut c = ctl(settings_with_app_id_box("12"), Page::Settings);
+        let (x, y) = center_of(&c, Hit::AppIdField);
+        c.mouse_down(x, y);
+        assert!(!c.close().iter().any(|m| matches!(m, UiCmd::Edit(_))));
+        assert!(!c.typing(), "nothing left half typed when it opens again");
+        let mut c = ctl(settings_with_app_id_box("12"), Page::Settings);
+        c.mouse_down(x, y);
+        c.char('3');
+        assert!(c
+            .close()
+            .contains(&UiCmd::Edit(Edit::SetDiscordApp("123".into()))));
     }
 
     #[test]

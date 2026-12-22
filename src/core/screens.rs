@@ -70,6 +70,27 @@ pub fn adopt_discord_levels(config: &Config, levels: &mut GroupLevels, changed: 
     any
 }
 
+/// People who just joined Discord voice take their group's level, as an app
+/// that starts does: the level last set with a hotkey, or the group's
+/// starting volume. Returns who to set, and to what; someone already there
+/// is left alone.
+pub fn discord_start_levels(
+    config: &Config,
+    levels: &GroupLevels,
+    joined: Vec<Member>,
+) -> Vec<(Member, f32, bool)> {
+    let m = Matcher::new(&config.groups);
+    joined
+        .into_iter()
+        .filter_map(|member| {
+            let g = m.named_group(&member.playing().info)?;
+            let (level, muted) = levels.start_level(&config.groups[g], g)?;
+            let same = (level - member.level).abs() < 0.005 && muted == member.muted;
+            (!same).then_some((member, level, muted))
+        })
+        .collect()
+}
+
 /// What a level action does to (level, muted).
 pub fn apply_action(action: Action, (cur, muted): (f32, bool), step: u8) -> (f32, bool) {
     match action {
@@ -278,6 +299,43 @@ mod tests {
             level,
             muted,
         }]
+    }
+
+    #[test]
+    fn someone_joining_discord_takes_their_groups_level() {
+        let c = Config::parse(
+            "[[group]]\nname = \"Bot\"\napps = [\"discord:rythm\"]\n[[group]]\nname = \"Other\"\napps = [\"@other\"]\n",
+        )
+        .unwrap();
+        let mut levels = GroupLevels::default();
+        let bot = |level| Member {
+            id: "2".into(),
+            username: "rythm".into(),
+            shown: "Rythm".into(),
+            level,
+            muted: false,
+            volume: 0.0,
+        };
+        assert!(
+            discord_start_levels(&c, &levels, vec![bot(1.0)]).is_empty(),
+            "no level yet"
+        );
+        levels.remember(&c.groups[0], 0, 0.3, false);
+        let set = discord_start_levels(&c, &levels, vec![bot(1.0)]);
+        assert_eq!(set.len(), 1);
+        assert_eq!((set[0].1, set[0].2), (0.3, false));
+        assert!(
+            discord_start_levels(&c, &levels, vec![bot(0.3)]).is_empty(),
+            "already there"
+        );
+        let sam = Member {
+            username: "sam".into(),
+            ..bot(1.0)
+        };
+        assert!(
+            discord_start_levels(&c, &levels, vec![sam]).is_empty(),
+            "in no group"
+        );
     }
 
     /// Marcus's question: a change made in Discord used to be ignored after

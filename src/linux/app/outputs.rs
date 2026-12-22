@@ -194,21 +194,23 @@ impl App {
             log(format!("Dual output now also plays on {second}"));
             self.edit(Edit::SetMirrorDevice(second));
         }
-        if self.dual.is_some() {
+        // Stopping dual output puts what played through it back on the old
+        // main output, so that's where apps are moved from.
+        let was_dual = self.dual.is_some();
+        if was_dual {
             self.stop_dual();
-            if self.dual_target_isnt(&target) {
-                // Dual output plays to the new device and the second one.
-                let _ = pulse::set_default_sink(&target.name);
-                self.start_dual(true);
-                return Some(target.description);
-            }
         }
-        let old = default.and_then(|d| sinks.iter().find(|s| s.name == d).map(|s| s.index));
+        let old = old_main.and_then(|d| sinks.iter().find(|s| s.name == d).map(|s| s.index));
         let _ = pulse::set_default_sink(&target.name);
         for s in self.streams() {
             if Some(s.sink) == old && !self.routed.contains_key(&s.index) {
                 let _ = pulse::move_stream(s.index, &target.name);
             }
+        }
+        if was_dual && self.dual_target_isnt(&target) {
+            // Dual output plays to the new device and the second one, taking
+            // along what now plays on the new device.
+            self.start_dual(true);
         }
         log(format!("Output is now {}", target.description));
         Some(target.description)

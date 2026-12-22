@@ -174,23 +174,56 @@ pub(super) fn authenticate(rpc: &mut Rpc, access: &str) -> Result<String, CallEr
 /// The connection to the Discord app: its named pipe on Windows.
 #[cfg(windows)]
 pub fn connect() -> io::Result<Box<dyn Pipe>> {
-    struct Named(std::fs::File);
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::Pipes::PeekNamedPipe;
+
+    /// A pipe file has no read timeout of its own, so a read waits for bytes
+    /// to arrive by looking every so often, up to the time allowed.
+    struct Named {
+        file: std::fs::File,
+        wait: Option<Duration>,
+    }
     impl Read for Named {
         fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-            self.0.read(buf)
+            let until = self.wait.map(|w| std::time::Instant::now() + w);
+            loop {
+                let mut waiting = 0u32;
+                // SAFETY: a live pipe handle owned by `file`; only the count
+                // of waiting bytes is written.
+                let peeked = unsafe {
+                    PeekNamedPipe(
+                        HANDLE(self.file.as_raw_handle()),
+                        None,
+                        0,
+                        None,
+                        Some(&mut waiting),
+                        None,
+                    )
+                };
+                // A broken pipe is read so the error comes back as usual.
+                if peeked.is_err() || waiting > 0 {
+                    return self.file.read(buf);
+                }
+                if until.is_some_and(|u| std::time::Instant::now() >= u) {
+                    return Err(io::ErrorKind::TimedOut.into());
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
         }
     }
     impl Write for Named {
         fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-            self.0.write(buf)
+            self.file.write(buf)
         }
         fn flush(&mut self) -> io::Result<()> {
-            self.0.flush()
+            self.file.flush()
         }
     }
-    // A pipe file has no read timeout; Discord answers or closes it.
     impl Pipe for Named {
-        fn set_timeout(&mut self, _: Option<Duration>) {}
+        fn set_timeout(&mut self, wait: Option<Duration>) {
+            self.wait = wait;
+        }
     }
     for n in 0..10 {
         let opened = std::fs::OpenOptions::new()
@@ -198,7 +231,7 @@ pub fn connect() -> io::Result<Box<dyn Pipe>> {
             .write(true)
             .open(format!(r"\\?\pipe\discord-ipc-{n}"));
         if let Ok(file) = opened {
-            return Ok(Box::new(Named(file)));
+            return Ok(Box::new(Named { file, wait: None }));
         }
     }
     Err(io::ErrorKind::NotFound.into())

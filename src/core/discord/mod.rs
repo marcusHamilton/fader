@@ -313,6 +313,9 @@ struct Shared {
     /// People whose volume or mute was changed in Discord itself (or who
     /// just joined), since the app last asked.
     changed: Vec<Member>,
+    /// People who joined the voice channel, or were there when Fader
+    /// connected, since the platform last took them.
+    joined: Vec<Member>,
     /// Lines to show you once, as a popup.
     news: Vec<String>,
     /// Lines for Fader's log.
@@ -334,59 +337,97 @@ pub struct Asked {
 /// change, so it doesn't count as a change made in Discord.
 const CATCH_UP: Duration = Duration::from_millis(2500);
 
-/// Puts a fresh reading of the voice channel together with what Fader has
-/// asked for. Someone Fader just changed keeps the level Fader set while
-/// Discord catches up, and when Discord reports back the volume Fader sent
-/// (rounded, perhaps). A different volume or mute after that was changed
-/// in Discord itself: it's taken as theirs and listed as changed, as is
-/// anyone who just joined. Returns the members and those changes.
+/// A fresh reading of the voice channel, put together with what Fader has
+/// asked for.
+#[derive(Debug, Default)]
+pub struct Merged {
+    pub members: Vec<Member>,
+    /// People whose volume or mute was changed in Discord itself.
+    pub changed: Vec<Member>,
+    /// People who weren't there at the last reading.
+    pub joined: Vec<Member>,
+}
+
+/// Someone Fader just changed keeps the level Fader set while Discord
+/// catches up, and when Discord reports back the volume Fader sent
+/// (rounded, perhaps); from then on that reported volume is the one to
+/// compare with. A different volume or mute after that was changed in
+/// Discord itself. Someone who wasn't there before has joined.
 pub fn merge_reading(
     before: &[Member],
     fresh: Vec<Member>,
     asked: &mut HashMap<String, Asked>,
     now: Instant,
-) -> (Vec<Member>, Vec<Member>) {
+) -> Merged {
     asked.retain(|id, _| fresh.iter().any(|m| &m.id == id));
-    let mut changed = Vec::new();
-    let members = fresh
-        .into_iter()
-        .map(|mut m| {
-            if let Some(a) = asked.get(&m.id) {
-                // Discord may keep a rounder volume than the one sent; that
-                // reads back a hair off and is still Fader's own.
-                let echo = m.muted == a.muted
-                    && a.volume.is_some_and(|v| {
-                        (m.volume - v).abs() <= 0.51 || (m.level - a.level).abs() < 0.015
-                    });
-                // An ask not sent yet waits longer, but not for ever: the
-                // connection may have dropped it.
-                let wait = if a.volume.is_none() {
-                    CATCH_UP * 4
-                } else {
-                    CATCH_UP
-                };
-                let catching_up = now.duration_since(a.at) < wait;
-                if echo || catching_up {
-                    m.level = a.level;
-                    m.muted = a.muted;
-                    return m;
+    let mut out = Merged::default();
+    for mut m in fresh {
+        if let Some(a) = asked.get(&m.id) {
+            let echo = m.muted == a.muted
+                && a.volume
+                    .is_some_and(|v| is_echo(m.volume, v, m.level, a.level));
+            // An ask not sent yet waits longer, but not for ever: the
+            // connection may have dropped it.
+            let wait = if a.volume.is_none() {
+                CATCH_UP * 4
+            } else {
+                CATCH_UP
+            };
+            let catching_up = now.duration_since(a.at) < wait;
+            if echo || catching_up {
+                m.level = a.level;
+                m.muted = a.muted;
+                if echo {
+                    // Discord has it: later readings compare with this one.
+                    asked.remove(&m.id);
                 }
+            } else {
                 asked.remove(&m.id);
-                changed.push(m.clone());
-                return m;
+                out.changed.push(m.clone());
             }
-            // Someone who just joined (or the first reading) isn't a change:
-            // their group keeps its level until a slider moves in Discord.
-            let moved = before
-                .iter()
-                .any(|b| b.id == m.id && (b.level != m.level || b.muted != m.muted));
-            if moved {
-                changed.push(m.clone());
+            out.members.push(m);
+            continue;
+        }
+        match before.iter().find(|b| b.id == m.id) {
+            // The same volume as before keeps the level shown before, which
+            // may be the exact one Fader set.
+            Some(b) if (b.volume - m.volume).abs() < 1e-6 && b.muted == m.muted => {
+                m.level = b.level
             }
-            m
-        })
-        .collect();
-    (members, changed)
+            Some(_) => out.changed.push(m.clone()),
+            None => out.joined.push(m.clone()),
+        }
+        out.members.push(m);
+    }
+    out
+}
+
+/// Whether a volume Discord reports is the one Fader sent: the same, a
+/// hair off in slider percent, or the whole number Discord may round an
+/// exact volume to.
+fn is_echo(reported: f64, sent: f64, reported_level: f32, asked_level: f32) -> bool {
+    let rounded = reported.fract() == 0.0 && sent.fract() != 0.0 && (reported - sent).abs() <= 0.5;
+    (reported - sent).abs() < 0.01 || (reported_level - asked_level).abs() < 0.015 || rounded
+}
+
+/// Why a kept sign-in couldn't be renewed.
+enum Renew {
+    /// Discord's server couldn't be reached, or had trouble of its own.
+    Offline(String),
+    /// Discord said no: the sign-in has to be approved again.
+    Refused,
+}
+
+/// Why an answer from Discord's server isn't one at all: no network, or
+/// the server's own trouble (a 5xx or a rate limit), rather than a no.
+fn offline(answer: &Result<(u32, Vec<u8>), String>) -> Option<String> {
+    match answer {
+        Err(e) => Some(e.clone()),
+        Ok((status, _)) if *status >= 500 || *status == 429 => {
+            Some(format!("Discord's server answered {status}"))
+        }
+        Ok(_) => None,
+    }
 }
 
 /// A volume to set for someone.
@@ -420,6 +461,7 @@ impl Link {
             members: Vec::new(),
             asked: HashMap::new(),
             changed: Vec::new(),
+            joined: Vec::new(),
             news: Vec::new(),
             log: Vec::new(),
         }));
@@ -588,12 +630,21 @@ impl Discord {
         }
     }
 
-    /// People whose volume or mute changed in Discord itself, or who just
-    /// joined, since the last call: their groups take that level.
+    /// People whose volume or mute changed in Discord itself since the
+    /// last call: their groups take that level.
     pub fn take_changed(&self) -> Vec<Member> {
         self.link
             .as_ref()
             .map(|l| std::mem::take(&mut lock(&l.shared).changed))
+            .unwrap_or_default()
+    }
+
+    /// People who joined since the last call: they take their group's
+    /// level, as an app that starts does.
+    pub fn take_joined(&self) -> Vec<Member> {
+        self.link
+            .as_ref()
+            .map(|l| std::mem::take(&mut lock(&l.shared).joined))
             .unwrap_or_default()
     }
 
@@ -628,7 +679,6 @@ enum Ended {
 impl Worker {
     fn run(self) {
         let mut retry = FIRST_RETRY;
-        let mut said_waiting = false;
         loop {
             match self.session(&mut retry) {
                 Ended::Quit => return,
@@ -655,21 +705,25 @@ impl Worker {
                 Ended::Problem(Problem::NotRunning) => {
                     lock(&self.shared).members.clear();
                     self.set_status(Status::NotRunning);
+                    // Looking for Discord costs next to nothing, and the card
+                    // says opening it connects, so it's looked for often.
+                    retry = FIRST_RETRY;
                 }
                 Ended::Problem(Problem::Lost(why)) => {
-                    if !said_waiting {
+                    // Logged once per run of failures: the session resets the
+                    // wait once it connects.
+                    if retry == FIRST_RETRY {
                         self.log(format!("Discord: {why}"));
-                        said_waiting = true;
                     }
                     lock(&self.shared).members.clear();
                     self.set_status(Status::Reconnecting);
+                    retry = (retry * 2).min(LAST_RETRY);
                 }
             }
             match self.inbox.recv_timeout(retry) {
                 Ok(Order::Quit) | Err(mpsc::RecvTimeoutError::Disconnected) => return,
                 _ => {}
             }
-            retry = (retry * 2).min(LAST_RETRY);
         }
     }
 
@@ -720,14 +774,15 @@ impl Worker {
                         let fresh = members_of(&channel, &me);
                         let mut shared = lock(&self.shared);
                         let shared = &mut *shared;
-                        let (members, changed) = merge_reading(
+                        let merged = merge_reading(
                             &shared.members,
                             fresh,
                             &mut shared.asked,
                             Instant::now(),
                         );
-                        shared.members = members;
-                        shared.changed.extend(changed);
+                        shared.members = merged.members;
+                        shared.changed.extend(merged.changed);
+                        shared.joined.extend(merged.joined);
                     }
                     Err(e) => return Ended::Problem(e.lost("Reading your voice channel")),
                 }
@@ -818,7 +873,14 @@ impl Worker {
             if tokens.expired(now_secs()) {
                 match self.refresh(&tokens, secret.as_deref()) {
                     Ok(t) => tokens = t,
-                    Err(_) => return self.approve(rpc, secret.as_deref()),
+                    // No network yet (just after waking, say): try again later
+                    // rather than asking you to approve Fader again.
+                    Err(Renew::Offline(why)) => {
+                        return Err(Problem::Lost(format!(
+                            "couldn't reach Discord to renew the sign-in: {why}"
+                        )))
+                    }
+                    Err(Renew::Refused) => return self.approve(rpc, secret.as_deref()),
                 }
             }
             match authenticate(rpc, &tokens.access) {
@@ -832,7 +894,7 @@ impl Worker {
         self.approve(rpc, secret.as_deref())
     }
 
-    fn refresh(&self, old: &Tokens, secret: Option<&str>) -> Result<Tokens, String> {
+    fn refresh(&self, old: &Tokens, secret: Option<&str>) -> Result<Tokens, Renew> {
         let request = token_request(
             &self.settings,
             secret,
@@ -841,7 +903,11 @@ impl Worker {
                 ("refresh_token", &old.refresh),
             ],
         );
-        let tokens = tokens_from((self.http)(&request))?;
+        let answer = (self.http)(&request);
+        if let Some(why) = offline(&answer) {
+            return Err(Renew::Offline(why));
+        }
+        let tokens = tokens_from(answer).map_err(|_| Renew::Refused)?;
         let _ = save_tokens(&self.settings.dir, &tokens);
         Ok(tokens)
     }
@@ -884,8 +950,14 @@ impl Worker {
                 ("code_verifier", &verifier),
             ],
         );
-        let tokens = tokens_from((self.http)(&request))
-            .map_err(|why| Problem::Refused(Refusal::SignIn(why)))?;
+        let answer = (self.http)(&request);
+        if let Some(why) = offline(&answer) {
+            // Not a no: tried again once Discord's server can be reached.
+            return Err(Problem::Lost(format!(
+                "couldn't reach Discord to finish signing in: {why}"
+            )));
+        }
+        let tokens = tokens_from(answer).map_err(|why| Problem::Refused(Refusal::SignIn(why)))?;
         if let Err(e) = save_tokens(&self.settings.dir, &tokens) {
             self.log(format!("Discord: couldn't keep the sign-in: {e}"));
         }
@@ -1027,6 +1099,7 @@ mod tests {
                 members: Vec::new(),
                 asked: HashMap::new(),
                 changed: Vec::new(),
+                joined: Vec::new(),
                 news: Vec::new(),
                 log: Vec::new(),
             })),
@@ -1088,57 +1161,95 @@ mod tests {
         let t0 = Instant::now();
         let later = t0 + CATCH_UP * 2;
         let before = vec![person(0.5, false, 14.0)];
+        let read = |before: &[Member], now: Member, a: &mut HashMap<String, Asked>, at| {
+            merge_reading(before, vec![now], a, at)
+        };
 
         // Fader asked for 40% and it hasn't gone yet: a stale reading keeps 40%.
         let mut a = asked(0.4, None, t0);
-        let (m, changed) = merge_reading(&before, vec![person(0.5, false, 14.0)], &mut a, t0);
-        assert_eq!((m[0].level, changed.len()), (0.4, 0));
+        let r = read(&before, person(0.5, false, 14.0), &mut a, t0);
+        assert_eq!((r.members[0].level, r.changed.len()), (0.4, 0));
 
         // Sent as a whole volume that reads back as 38%: an echo, not a change.
         let mut a = asked(0.4, Some(4.0), t0);
-        let echo = person(level_from_volume(4.0), false, 4.0);
-        let (m, changed) = merge_reading(&before, vec![echo], &mut a, later);
-        assert_eq!((m[0].level, changed.len()), (0.4, 0));
-        assert!(a.contains_key("2"));
+        let r = read(
+            &before,
+            person(level_from_volume(4.0), false, 4.0),
+            &mut a,
+            later,
+        );
+        assert_eq!((r.members[0].level, r.changed.len()), (0.4, 0));
+        assert!(
+            a.is_empty(),
+            "once echoed, the reported volume is the baseline"
+        );
+        // The next reading of that volume still shows the 40% Fader set.
+        let r2 = read(
+            &r.members,
+            person(level_from_volume(4.0), false, 4.0),
+            &mut a,
+            later,
+        );
+        assert_eq!((r2.members[0].level, r2.changed.len()), (0.4, 0));
 
         // Sent exactly but kept as a whole volume: still an echo.
-        let mut a = asked(0.4, Some(volume_from_level(0.4)), t0);
-        let rounded = volume_from_level(0.4).round();
-        let echo = person(level_from_volume(rounded), false, rounded);
-        let (m, changed) = merge_reading(&before, vec![echo], &mut a, later);
-        assert_eq!((m[0].level, changed.len()), (0.4, 0));
-        let mut a = asked(0.4, Some(4.0), t0);
+        let exact = volume_from_level(0.4);
+        let mut a = asked(0.4, Some(exact), t0);
+        let r = read(
+            &before,
+            person(level_from_volume(exact.round()), false, exact.round()),
+            &mut a,
+            later,
+        );
+        assert_eq!((r.members[0].level, r.changed.len()), (0.4, 0));
 
         // Something else, once Discord has had time: changed in Discord.
-        let (m, changed) = merge_reading(&before, vec![person(0.7, false, 28.0)], &mut a, later);
-        assert_eq!((m[0].level, changed.len()), (0.7, 1));
+        let mut a = asked(0.4, Some(4.0), t0);
+        let r = read(&before, person(0.7, false, 28.0), &mut a, later);
+        assert_eq!((r.members[0].level, r.changed.len()), (0.7, 1));
         assert!(a.is_empty());
+
+        // At a quiet 10%, a drag in Discord after the echo still counts.
+        let quiet = volume_from_level(0.1);
+        let mut a = asked(0.1, Some(quiet), t0);
+        let r = read(&before, person(0.1, false, quiet), &mut a, later);
+        assert!(r.changed.is_empty());
+        let r = read(&r.members, person(0.0, false, 0.0), &mut a, later);
+        assert_eq!(r.changed.len(), 1, "dragged to 0 in Discord");
 
         // Nothing asked: an unchanged reading is quiet, a new level is a change.
         let mut none = HashMap::new();
-        let (_, changed) = merge_reading(&before, vec![person(0.5, false, 14.0)], &mut none, later);
-        assert!(changed.is_empty());
-        let (_, changed) = merge_reading(&before, vec![person(0.5, true, 14.0)], &mut none, later);
-        assert_eq!(changed.len(), 1, "a mute in Discord counts");
-        // Someone who just joined keeps the group's level.
-        let (_, changed) = merge_reading(&[], vec![person(0.5, false, 14.0)], &mut none, later);
-        assert!(changed.is_empty());
+        let r = read(&before, person(0.5, false, 14.0), &mut none, later);
+        assert!(r.changed.is_empty() && r.joined.is_empty());
+        let r = read(&before, person(0.5, true, 14.0), &mut none, later);
+        assert_eq!(r.changed.len(), 1, "a mute in Discord counts");
+        // Someone who just joined is a join, not a change.
+        let r = read(&[], person(0.5, false, 14.0), &mut none, later);
+        assert_eq!((r.changed.len(), r.joined.len()), (0, 1));
 
         // An ask that never went out stops holding the level after a while.
         let mut lost = asked(0.4, None, t0);
-        let long_after = t0 + CATCH_UP * 5;
-        let (m, changed) = merge_reading(
+        let r = read(
             &before,
-            vec![person(0.5, false, 14.0)],
+            person(0.5, false, 14.0),
             &mut lost,
-            long_after,
+            t0 + CATCH_UP * 5,
         );
-        assert_eq!((m[0].level, changed.len()), (0.5, 1));
+        assert_eq!((r.members[0].level, r.changed.len()), (0.5, 1));
 
         // Someone who left takes their ask with them.
         let mut gone = asked(0.4, Some(4.0), t0);
         let _ = merge_reading(&before, Vec::new(), &mut gone, later);
         assert!(gone.is_empty());
+    }
+
+    #[test]
+    fn no_network_is_not_a_refused_sign_in() {
+        assert!(offline(&Err("couldn't connect".into())).is_some());
+        assert!(offline(&Ok((503, Vec::new()))).is_some());
+        assert!(offline(&Ok((429, Vec::new()))).is_some());
+        assert!(offline(&Ok((400, b"{\"error\":\"invalid_grant\"}".to_vec()))).is_none());
+        assert!(offline(&Ok((200, Vec::new()))).is_none());
     }
 
     #[test]
