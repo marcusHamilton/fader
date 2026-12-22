@@ -644,3 +644,27 @@ fn the_main_output_is_kept_for_a_link_that_starts_later() {
     discord.follow_output(None);
     assert_eq!(discord.main, None);
 }
+
+#[test]
+fn every_status_has_its_own_line_and_only_a_no_has_a_next_step() {
+    let all = [
+        Status::Connecting,
+        Status::Approving,
+        Status::Connected,
+        Status::NotRunning,
+        Status::Reconnecting,
+        Status::Stopped(Refusal::NotAllowed("no".into())),
+        Status::Stopped(Refusal::Declined),
+        Status::Stopped(Refusal::Unanswered),
+        Status::Stopped(Refusal::SignIn("The code expired.".into())),
+    ];
+    let lines: std::collections::HashSet<String> = all.iter().map(Status::text).collect();
+    assert_eq!(lines.len(), all.len());
+    for status in &all {
+        assert_eq!(status.hint().is_some(), status.stopped(), "{status:?}");
+    }
+    assert!(all[8]
+        .hint()
+        .is_some_and(|h| h.starts_with("The code expired.")));
+    assert!(all[5].hint().is_some_and(|h| h.contains("App Testers")));
+}
