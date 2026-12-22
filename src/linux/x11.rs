@@ -143,7 +143,9 @@ impl X11 {
 
     /// Which grabbed hotkey (index into `keys`) a key press is.
     pub fn match_press(&self, keys: &[Hotkey], code: u8, state: u16) -> Option<usize> {
-        let state = state & !(0x02 | 0x10);
+        // Only the eight modifier bits count: held mouse buttons and the
+        // keyboard layout group are in `state` too. CapsLock and NumLock don't.
+        let state = state & 0xFF & !(0x02 | 0x10);
         keys.iter().position(|h| {
             x11_keysym(h.vk).and_then(|s| self.keycode(s)) == Some(code) && x_mods(h.mods) == state
         })

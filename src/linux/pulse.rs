@@ -327,7 +327,9 @@ mod cache {
 
     pub fn forget_all() {
         with(|c| {
-            for (k, _) in c.answers.drain() {
+            c.answers.clear();
+            // Every kind, so an answer pactl was still giving isn't kept.
+            for k in ["sinks", "sink-inputs", "default"] {
                 *c.changes.entry(k).or_default() += 1;
             }
         });

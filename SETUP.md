@@ -206,7 +206,8 @@ as usual.
 
 Changing someone's volume or muting them in Discord itself shows in Fader
 within about 2 seconds, and becomes the group's level: the next hotkey press
-steps from there.
+steps from there. Someone who joins your voice channel (or is there when
+Fader connects) takes their group's level, as an app that starts does.
 
 ### Connect Discord with your own app
 

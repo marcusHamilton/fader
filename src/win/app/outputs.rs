@@ -105,6 +105,7 @@ impl App {
             log(line);
         }
         self.follower.already_there(&seen.quiet);
+        self.follower.back_again(&seen.woke);
         let score = |d: &DeviceInfo| headset::phones_score(&seen.headsets, d);
         let Some(next) = self
             .follower

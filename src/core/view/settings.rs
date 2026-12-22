@@ -59,7 +59,7 @@ fn sound_card(l: &mut Layout, v: &SettingsView, t: &Theme, ui: &Interaction, y: 
         last,
         (
             "Follow headphones",
-            "Switch to them when they're plugged in",
+            "Switch to them when they're plugged in or turned on",
         ),
         v.follow_headphones,
         Hit::FollowHeadphonesSwitch,

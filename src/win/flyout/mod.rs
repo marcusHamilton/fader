@@ -167,6 +167,10 @@ impl Flyout {
         self.set_border(self.ctl.theme.border);
         self.ctl.ui = Default::default();
         self.set_screen(screen);
+        // Sized again even when the screen is unchanged, since moving to the
+        // pointer's screen shrank it and its DPI may differ.
+        self.fit();
+        self.invalidate();
         self.position(0, 0, 0, 0, SWP_SHOWWINDOW | SWP_NOMOVE | SWP_NOSIZE);
         // SAFETY: `self.hwnd` is this live window.
         unsafe {

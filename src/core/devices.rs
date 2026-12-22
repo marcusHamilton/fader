@@ -125,6 +125,15 @@ impl HeadphoneFollower {
         }
     }
 
+    /// Says these outputs are newly there, though they never left the list
+    /// (a headset switched on after its dongle went quiet), so the next look
+    /// takes them as plugged in.
+    pub fn back_again(&mut self, ids: &[String]) {
+        if let Some(known) = &mut self.known {
+            known.retain(|k| !ids.contains(k));
+        }
+    }
+
     /// Takes a look at the outputs there are. `phones` says how much a
     /// device is headphones (0 for not), as headphones_score does by name.
     /// Returns the device that should become the main output, when it

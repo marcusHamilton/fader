@@ -89,6 +89,14 @@ pub fn has_usage(descriptor: &[u8], page: u16, usage: u16) -> bool {
     let mut i = 0;
     while i < descriptor.len() {
         let prefix = descriptor[i];
+        if prefix == 0xfe {
+            // A long item: its size is in the next byte, then its tag.
+            let Some(&len) = descriptor.get(i + 1) else {
+                return false;
+            };
+            i += 3 + len as usize;
+            continue;
+        }
         let size = match prefix & 0x03 {
             3 => 4,
             n => n as usize,
@@ -173,5 +181,9 @@ mod tests {
         let c = [0x05, 0x0c, 0x09, 0x01, 0xa1, 0x01, 0xc0];
         assert!(!has_usage(&c, 0xffc0, 0x01));
         assert!(!has_usage(&[0x06, 0xc0], 0xffc0, 0x01), "cut short");
+        // A long item before it is stepped over whole.
+        let mut long = vec![0xfe, 0x02, 0x10, 0x09, 0x01];
+        long.extend_from_slice(&d);
+        assert!(has_usage(&long, 0xffc0, 0x01));
     }
 }

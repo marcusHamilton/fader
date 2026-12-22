@@ -124,6 +124,9 @@ pub struct Following {
     /// Headsets back in `present` only because their dongle stopped
     /// answering while they read off: there all along, not plugged in.
     pub quiet: Vec<String>,
+    /// Headsets switched on after their dongle had gone quiet: newly
+    /// there, though they never left the list.
+    pub woke: Vec<String>,
 }
 
 /// Sorts the outputs for Follow headphones, and tells the watch which
@@ -134,12 +137,16 @@ pub fn for_following(
 ) -> Following {
     let mut wanted: Vec<&'static str> = Vec::new();
     let mut f = Following::default();
+    let woke = watch.take_woke();
     for (device, usb) in outputs {
         if let Some(model) = model_of(&device.name, usb) {
             if !wanted.contains(&model.name) {
                 wanted.push(model.name);
             }
             f.headsets.push(device.id.clone());
+            if woke.contains(&model.name) {
+                f.woke.push(device.id.clone());
+            }
             match watch.power(model.name) {
                 Some(Power::Off) => continue,
                 None if watch.went_quiet(model.name) => f.quiet.push(device.id.clone()),
@@ -233,6 +240,9 @@ struct Shared {
     power: HashMap<&'static str, Power>,
     /// Models whose dongle stopped answering while the headset read off.
     quiet: Vec<&'static str>,
+    /// Models that read on again after being quiet: switched on, so their
+    /// outputs count as plugged in once more.
+    woke: Vec<&'static str>,
     /// Goes up each time `wanted` changes, so a read begun before that
     /// isn't stored after it.
     generation: u64,
@@ -292,6 +302,12 @@ impl HeadsetWatch {
                 s.wanted.clear();
             }
         }
+    }
+
+    /// Models switched on since the last call after their dongle went quiet.
+    fn take_woke(&self) -> Vec<&'static str> {
+        let mut s = self.shared.0.lock().unwrap_or_else(|e| e.into_inner());
+        std::mem::take(&mut s.woke)
     }
 
     /// Whether the model's dongle stopped answering while it read off.
@@ -365,12 +381,24 @@ fn watch(shared: Arc<(Mutex<Shared>, Condvar)>, open: Opener) {
         {
             let mut s = lock.lock().unwrap_or_else(|e| e.into_inner());
             // Reads begun before `want` changed are left out; the next ones count.
-            if s.generation == generation {
+            if s.generation != generation {
+                // Dropped as stale, so read again from scratch: otherwise a
+                // state already settled would never be reported.
+                for (name, _) in &changes {
+                    if let Some(w) = watched.get_mut(name) {
+                        w.reading = Reading::default();
+                    }
+                }
+            } else {
                 for (name, change) in changes {
                     let was_off = s.power.get(name) == Some(&Power::Off);
+                    let was_quiet = s.quiet.contains(&name);
                     s.quiet.retain(|m| *m != name);
                     match change {
                         Some(p) => {
+                            if was_quiet && p == Power::On {
+                                s.woke.push(name);
+                            }
                             s.power.insert(name, p);
                         }
                         None => {
@@ -404,8 +432,10 @@ fn ask_once(
         }
     };
     if w.dongle.is_none() {
+        // Without a dongle to ask, every turn is a miss, so a headset last
+        // read as off isn't kept off.
         if w.looked.is_some_and(|t| t.elapsed() < LOOK_EVERY) {
-            return None;
+            return w.reading.see(None);
         }
         w.looked = Some(Instant::now());
         match open(model) {
@@ -417,7 +447,10 @@ fn ask_once(
                 w.dongle = Some(d);
                 w.last_error.clear();
             }
-            Ok(None) => return None,
+            Ok(None) => {
+                error(w, "its dongle's status interface isn't there".into(), lines);
+                return w.reading.see(None);
+            }
             Err(e) => {
                 error(w, e, lines);
                 return w.reading.see(None);
@@ -593,6 +626,18 @@ mod tests {
         }
         let f = for_following(&mut watch, outputs());
         assert_eq!((f.present.len(), f.quiet), (2, vec!["nova".to_string()]));
+        // Then switched on: it counts as newly there, once.
+        {
+            let mut s = watch.shared.0.lock().unwrap();
+            s.quiet.clear();
+            s.power.insert("Arctis Nova 5", Power::On);
+            s.woke.push("Arctis Nova 5");
+        }
+        assert_eq!(
+            for_following(&mut watch, outputs()).woke,
+            vec!["nova".to_string()]
+        );
+        assert!(for_following(&mut watch, outputs()).woke.is_empty());
         // A chat output stays below the game output.
         let chat = DeviceInfo {
             id: "nova".into(),

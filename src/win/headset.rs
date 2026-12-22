@@ -29,6 +29,7 @@ const ANSWER_WAIT_MS: u32 = 500;
 /// Finds the model's dongle among the HID devices and opens it.
 pub fn open(model: &Model) -> Result<Option<Box<dyn Dongle>>, String> {
     let interface = format!("&mi_{:02x}", model.interface);
+    let mut last_error = None;
     for path in hid_paths() {
         let lower = path.to_lowercase();
         let ours =
@@ -36,8 +37,13 @@ pub fn open(model: &Model) -> Result<Option<Box<dyn Dongle>>, String> {
         if !ours {
             continue;
         }
-        let Some(hid) = Hid::open(&path) else {
-            continue;
+        let hid = match Hid::open(&path) {
+            Ok(hid) => hid,
+            Err(e) => {
+                // Logged, since a dongle Fader can't open is never asked.
+                last_error = Some(format!("couldn't open its dongle: {e}"));
+                continue;
+            }
         };
         // An interface can hold several collections; only one has the usage.
         if hid.caps.UsagePage == model.usage_page && hid.caps.Usage == model.usage {
@@ -47,7 +53,7 @@ pub fn open(model: &Model) -> Result<Option<Box<dyn Dongle>>, String> {
             return Ok(Some(Box::new(hid)));
         }
     }
-    Ok(None)
+    last_error.map_or(Ok(None), Err)
 }
 
 /// The paths of every HID device plugged in.
@@ -96,7 +102,7 @@ struct Hid {
 unsafe impl Send for Hid {}
 
 impl Hid {
-    fn open(path: &str) -> Option<Hid> {
+    fn open(path: &str) -> Result<Hid, String> {
         let wpath = wide(path);
         // SAFETY: `wpath` is NUL-ended and alive for the call; the handles
         // made here are closed by Drop; the preparsed data is freed at once.
@@ -110,12 +116,12 @@ impl Hid {
                 FILE_FLAG_OVERLAPPED,
                 None,
             )
-            .ok()?;
+            .map_err(|e| e.message())?;
             let event = match CreateEventW(None, true, false, PCWSTR::null()) {
                 Ok(e) => e,
-                Err(_) => {
+                Err(e) => {
                     let _ = CloseHandle(handle);
-                    return None;
+                    return Err(e.message());
                 }
             };
             // Owns the handles from here, so every way out closes them once.
@@ -126,11 +132,15 @@ impl Hid {
             };
             let mut data = PHIDP_PREPARSED_DATA::default();
             if HidD_GetPreparsedData(handle, &mut data) == 0 {
-                return None;
+                return Err("Windows has no report details for it".into());
             }
             let ok = HidP_GetCaps(data, &mut hid.caps).is_ok();
             HidD_FreePreparsedData(data);
-            ok.then_some(hid)
+            if ok {
+                Ok(hid)
+            } else {
+                Err("Windows couldn't read its capabilities".into())
+            }
         }
     }
 
@@ -154,10 +164,17 @@ impl Hid {
             match GetOverlappedResultEx(self.handle, overlapped, &mut moved, ANSWER_WAIT_MS, false)
             {
                 Ok(()) => Ok(Some(moved)),
-                Err(_) => {
+                Err(e) => {
                     let _ = CancelIoEx(self.handle, Some(overlapped));
                     let _ = GetOverlappedResult(self.handle, overlapped, &mut moved, true);
-                    Ok(None)
+                    // Only running out of time is "no answer"; anything else
+                    // (unplugged, say) drops the dongle to be looked for again.
+                    const WAIT_TIMEOUT: i32 = 0x80070102u32 as i32;
+                    if e.code().0 == WAIT_TIMEOUT {
+                        Ok(None)
+                    } else {
+                        Err(e.message())
+                    }
                 }
             }
         }
