@@ -348,26 +348,18 @@ impl App {
 
     /// Apps that just started join their group at its current level.
     fn set_start_levels(&mut self, list: &[Stream]) {
-        let matcher = Matcher::new(&self.settings.config.groups);
+        let groups = &self.settings.config.groups;
+        let matcher = Matcher::new(groups);
         for stream in list {
             if !self.seen.insert(stream.index) {
                 continue;
             }
-            let Some(g) = matcher.named_group(&stream.info) else {
+            let Some(start) = self.levels.start_for(groups, &matcher, &stream.info) else {
                 continue;
             };
-            let group = &self.settings.config.groups[g];
-            let Some((level, muted)) = self.levels.start_level(group, g) else {
-                continue;
-            };
-            let _ = pulse::set_stream_level(stream.index, level);
-            let _ = pulse::set_stream_mute(stream.index, muted);
-            log(format!(
-                "{} started; joined {} at {}%",
-                stream.info.exe,
-                group.name,
-                percent(level)
-            ));
+            let _ = pulse::set_stream_level(stream.index, start.level);
+            let _ = pulse::set_stream_mute(stream.index, start.muted);
+            log(start.describe(&stream.info.exe));
         }
     }
 

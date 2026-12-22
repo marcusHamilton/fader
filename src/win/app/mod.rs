@@ -3,7 +3,6 @@
 //! thread except the dual-output copy, which has its own.
 
 use crate::core::config::{Action, Target};
-use crate::core::controller::percent;
 use crate::core::devices::{
     mirror_after_switch, next_in_cycle, pick_device, DeviceInfo, HeadphoneFollower,
 };
@@ -570,27 +569,18 @@ impl App {
             self.seen.extend(list.iter().map(|s| s.key.clone()));
             return;
         }
-        let matcher = Matcher::new(&self.settings.config.groups);
+        let groups = &self.settings.config.groups;
+        let matcher = Matcher::new(groups);
         for session in list {
             if !self.seen.insert(session.key.clone()) {
                 continue;
             }
-            let Some(g) = matcher.named_group(&session.info) else {
+            let Some(start) = self.levels.start_for(groups, &matcher, &session.info) else {
                 continue;
             };
-            let group = &self.settings.config.groups[g];
-            let Some((level, muted)) = self.levels.start_level(group, g) else {
-                continue;
-            };
-            session.set_level(level);
-            session.set_mute(muted);
-            log(format!(
-                "{} started; joined {} at {}%{}",
-                session.info.exe,
-                group.name,
-                percent(level),
-                if muted { " (muted)" } else { "" }
-            ));
+            session.set_level(start.level);
+            session.set_mute(start.muted);
+            log(start.describe(&session.info.exe));
         }
     }
 
