@@ -79,7 +79,8 @@ game-and-Discord side without a driver.
   the main output; unplugging them goes back to what you had before.
 - 🤖 **Music bot on its own keys.** Put someone from your Discord voice
   channel, like the music bot, in a group, and turn them down without touching
-  your friends. Opt-in, one switch in Settings.
+  your friends. Opt-in, one switch in Settings; making your own Discord app
+  for it takes five minutes ([SETUP.md](SETUP.md#connect-discord-with-your-own-app)).
 - 🔀 **Split output.** Send one app to a different device: Discord to the
   headset, the game to the speakers.
 - 🆕 **New apps join their group's level** the moment they start playing.

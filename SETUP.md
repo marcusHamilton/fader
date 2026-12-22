@@ -172,32 +172,42 @@ as usual.
 ### Connect Discord with your own app
 
 Fader comes with a Discord app that Discord only opens to the people its owner
-has added. If Settings shows **Connect Discord** instead, use your own app,
-which takes a few minutes, once:
+has added. If Settings shows **Connect Discord** instead, make your own. It's
+free, takes about five minutes, and you only do it once. You don't need a
+bot, you don't add anything to a server, and you never need a client secret:
+the app only lets Fader on your own computer talk to your own Discord.
 
 1. Open the [Discord Developer Portal](https://discord.com/developers/applications)
-   and make a new application (call it Fader). Copy its **Application ID**
-   from General Information.
-2. On its **OAuth2** page, add `http://localhost` under Redirects, turn on
-   **Public Client**, and save. Public Client lets Fader sign in without a
-   client secret.
-3. Paste the Application ID into the box in Settings and press Enter
-   (or put `client_id = "…"` under `[discord]` in the settings file).
-4. Approve Fader when Discord asks.
+   and sign in with your Discord account.
+2. Click **New Application**, name it Fader, accept Discord's developer terms
+   and click **Create**.
+3. On **General Information**, copy the **Application ID** (a long number).
+4. Open the **OAuth2** page:
+   - under **Redirects**, click **Add Redirect** and enter `http://localhost`;
+   - turn on **Public Client**;
+   - click **Save Changes**.
+5. In Fader's Settings, turn on **Discord music bot**, paste the Application
+   ID into the box under **Connect Discord**, and press Enter. (Or put it in
+   the settings file under `[discord]` as `client_id = "your ID"`, then
+   reload the settings.)
+6. Discord asks you to let Fader in. Approve it, and Settings shows
+   **Connected**.
 
-If Discord says no to your own app, add your account under **App Testers**
-in the Developer Portal. Turning the switch off and on asks Discord again.
+If Discord still says no, open **App Testers** in the Developer Portal and add
+your own Discord account. Turning the switch off and on asks Discord again.
+
 If your app can't be a public client, put its client secret alone in a file
 named `discord-secret` next to the settings file; Fader only reads it. The
 sign-in is kept in `discord-token` there, only readable by you; delete it to
 sign in again.
 
-### Sharing the built-in app with friends
+### Sharing your app with friends
 
-If you own the app Fader comes with, add each friend's Discord account under
-**App Testers** in the Developer Portal (up to 50). They then just turn the
-switch on. The app's OAuth2 page needs `http://localhost` under Redirects and
-**Public Client** on.
+Friends can use your app instead of making their own. In the Developer
+Portal, open your app's **App Testers** page and add each friend's Discord
+account (up to 50). They put your Application ID in the box under Connect
+Discord (or turn the switch on, if your app is the one built into their
+Fader) and approve the prompt. Each of them only changes what they hear.
 
 ## Sending one app somewhere else
 
