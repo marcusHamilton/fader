@@ -11,6 +11,7 @@ use crate::core::devices::{
 };
 use crate::core::discord::{Discord, Member};
 use crate::core::edit::{rule_label, Edit};
+use crate::core::headset::{self, HeadsetWatch};
 use crate::core::hotkey::Hotkey;
 use crate::core::mixer::{is_shell_app, GroupLevels, Matcher};
 use crate::core::screens::{self, apply_action, level_text, OutputNames, Playing};
@@ -80,6 +81,8 @@ struct App {
     settings: SettingsFile,
     levels: GroupLevels,
     follower: HeadphoneFollower,
+    /// Asks known headsets' dongles whether the headset is on.
+    headsets: HeadsetWatch,
     /// Streams already given their group's start level.
     seen: HashSet<u32>,
     /// Streams moved by a route, and where to.
@@ -241,6 +244,7 @@ impl App {
             settings,
             levels: GroupLevels::default(),
             follower: HeadphoneFollower::default(),
+            headsets: HeadsetWatch::new(crate::linux::headset::open),
             seen: HashSet::new(),
             routed: HashMap::new(),
             front: None,

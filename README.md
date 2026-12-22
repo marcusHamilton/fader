@@ -76,7 +76,8 @@ game-and-Discord side without a driver.
 - 🔊 **Dual output.** Headphones and speakers at once, each with its own level,
   toggled with one hotkey. Pick the second device right on its card.
 - 🎧 **Follow headphones.** Turn it on, and plugging in headphones makes them
-  the main output; unplugging them goes back to what you had before.
+  the main output; unplugging them goes back to what you had before. For an
+  Arctis Nova 5, switching the headset off and on counts too.
 - 🤖 **Music bot on its own keys.** Put someone from your Discord voice
   channel, like the music bot, in a group, and turn them down without touching
   your friends. Opt-in, one switch in Settings; making your own Discord app

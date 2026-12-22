@@ -3,9 +3,11 @@
 #![allow(non_snake_case)]
 
 use crate::core::devices::{communications_follow, DeviceInfo};
+use crate::core::headset::{usb_id_in, UsbId};
 use crate::win::util::{pcwstr, take_pwstr, wide};
 use windows::core::{IUnknown, Result, GUID, HRESULT, PCWSTR};
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
+use windows::Win32::Foundation::PROPERTYKEY;
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::{
     eCommunications, eConsole, eMultimedia, eRender, ERole, IMMDevice, IMMDeviceEnumerator,
@@ -48,6 +50,34 @@ pub fn outputs(devices: &IMMDeviceEnumerator) -> Result<Vec<(DeviceInfo, IMMDevi
         }
         Ok(found)
     }
+}
+
+/// Every active output device, with the USB device it plays on when
+/// Windows says.
+pub fn outputs_with_usb(devices: &IMMDeviceEnumerator) -> Vec<(DeviceInfo, Option<UsbId>)> {
+    // The audio endpoint's own hardware id, like
+    // "{1}.USB\VID_1038&PID_2232&MI_00\...".
+    const HARDWARE_ID: PROPERTYKEY = PROPERTYKEY {
+        fmtid: GUID::from_u128(0xb3f8fa53_0004_438e_9003_51a46e139bfc),
+        pid: 2,
+    };
+    let Ok(found) = outputs(devices) else {
+        return Vec::new();
+    };
+    found
+        .into_iter()
+        .map(|(info, device)| {
+            // SAFETY: a live device; the value is copied out before the store drops.
+            let usb = unsafe {
+                device
+                    .OpenPropertyStore(STGM_READ)
+                    .and_then(|s| s.GetValue(&HARDWARE_ID))
+                    .ok()
+                    .and_then(|v| usb_id_in(&v.to_string()))
+            };
+            (info, usb)
+        })
+        .collect()
 }
 
 /// The id of the device games and media play on by default.

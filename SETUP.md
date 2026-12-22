@@ -140,13 +140,45 @@ otherwise. On Linux the sound server keeps both in step.
 
 Turn on **Follow headphones** in Settings (or in the tray menu on Windows).
 Plugging in headphones then makes them the main output, with a popup saying
-so, and unplugging them switches back to the device you had before. If you
-moved to another output yourself in between, Fader leaves that alone. A
-device counts as headphones when its name says so: headphones, a headset,
-earphones, earbuds or AirPods. For Bluetooth headphones that show up twice,
-the stereo one wins over the hands-free one for calls. Discord and other call
-apps go along too, unless you keep a separate headset as Windows' default for
+so, and unplugging them switches back to the last other output you used.
+That holds whether Fader switched to the headphones, you picked them
+yourself, or they were already playing when Fader started. If you moved to
+another output yourself in between, Fader leaves that alone. A device counts
+as headphones when its name says so: headphones, a headset, earphones,
+earbuds, AirPods or SteelSeries Arctis. For Bluetooth headphones that show up
+twice, the stereo one wins over the hands-free one for calls, and a gaming
+headset's game output wins over its chat output. Discord and other call apps
+go along too, unless you keep a separate headset as Windows' default for
 calls.
+
+### Wireless headsets with a USB dongle
+
+A wireless headset's dongle usually stays listed as an output after you
+switch the headset off, so neither Windows nor Fader can tell it's gone. For
+the models below, Fader asks the dongle every 3 seconds whether the headset
+is on, and switching it off counts as unplugging it; switching it on counts as
+plugging it in. Two answers in a row have to agree first, so it takes about
+6 seconds. If the dongle doesn't answer, Fader treats the headset as on, as
+before. It only asks for the headset's status and changes none of its
+settings, and SteelSeries GG keeps working alongside. Fader only asks while
+Follow headphones is on and the dongle is plugged in.
+
+- SteelSeries Arctis Nova 5 and Nova 5X
+
+Every other headset works as before: it follows when its output appears or
+disappears. Fader's log (see [Logs](#logs)) says what each new answer from
+the dongle was, for checking it works with yours.
+
+On Linux, reading the dongle needs permission that only root has by default.
+This udev rule gives it to whoever is logged in at the computer:
+
+```
+echo 'KERNEL=="hidraw*", ATTRS{idVendor}=="1038", ATTRS{idProduct}=="2232|2253", TAG+="uaccess"' | sudo tee /etc/udev/rules.d/70-fader-headset.rules
+sudo udevadm control --reload-rules && sudo udevadm trigger
+```
+
+Without it, the log says permission was denied, and the headset follows as
+before.
 
 In the settings file it's `follow_headphones = true` under `[outputs]`.
 
@@ -171,6 +203,10 @@ below that.) In the settings file a person is `"discord:<username>"`, as in
 `apps = ["discord:rythm"]`. If Discord is closed, or the switch is off, a
 Discord group just shows as not playing; every other group and hotkey works
 as usual.
+
+Changing someone's volume or muting them in Discord itself shows in Fader
+within about 2 seconds, and becomes the group's level: the next hotkey press
+steps from there.
 
 ### Connect Discord with your own app
 

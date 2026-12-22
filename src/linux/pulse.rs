@@ -4,6 +4,7 @@
 //! nothing and needs no native libraries.
 
 use crate::core::devices::DeviceInfo;
+use crate::core::headset::UsbId;
 use crate::core::mixer::{normalize_exe, SessionInfo};
 use serde_json::Value;
 use std::io::Read;
@@ -34,6 +35,17 @@ pub struct Sink {
     pub description: String,
     pub level: f32,
     pub muted: bool,
+    /// The USB device it plays on, when the system says.
+    pub usb: Option<UsbId>,
+}
+
+/// A USB device's ids from a sink's properties, which give them as "0x1038".
+fn usb_of(v: &Value) -> Option<UsbId> {
+    let hex = |key| u16::from_str_radix(prop(v, key)?.trim_start_matches("0x"), 16).ok();
+    Some(UsbId {
+        vendor: hex("device.vendor.id")?,
+        product: hex("device.product.id")?,
+    })
 }
 
 fn level_of(v: &Value) -> f32 {
@@ -126,6 +138,7 @@ fn parse_all_sinks(json: &str) -> Vec<Sink> {
                 name,
                 level: level_of(v),
                 muted: v.get("mute").and_then(Value::as_bool).unwrap_or(false),
+                usb: usb_of(v),
             })
         })
         .collect()

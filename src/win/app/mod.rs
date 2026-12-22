@@ -9,6 +9,7 @@ use crate::core::devices::{
 };
 use crate::core::discord::{Discord, Member};
 use crate::core::edit::{rule_label, Edit};
+use crate::core::headset::{self, HeadsetWatch};
 use crate::core::hotkey::Hotkey;
 use crate::core::mixer::{GroupLevels, Matcher};
 use crate::core::screens::{self, apply_action, level_text, Playing};
@@ -100,6 +101,8 @@ struct App {
     en: IMMDeviceEnumerator,
     names: NameCache,
     follower: HeadphoneFollower,
+    /// Asks known headsets' dongles whether the headset is on.
+    headsets: HeadsetWatch,
     seen: HashSet<String>,
     levels: GroupLevels,
     routing: Option<PerAppRouting>,
@@ -366,6 +369,7 @@ impl App {
             en,
             names: NameCache::default(),
             follower: HeadphoneFollower::default(),
+            headsets: HeadsetWatch::new(crate::win::headset::open),
             seen: HashSet::new(),
             levels: GroupLevels::default(),
             routing: None,

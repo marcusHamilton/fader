@@ -88,17 +88,28 @@ impl App {
         }
     }
 
-    /// With Follow headphones on, switches to headphones just plugged in, and
-    /// back to the device before when they're unplugged.
+    /// With Follow headphones on, switches to headphones just plugged in or
+    /// switched on, and back to the last other output when they're unplugged
+    /// or switched off.
     pub(super) fn follow_headphones(&mut self) {
         if !self.settings.config.follow_headphones {
             // Starts fresh when turned on, so it learns what's plugged in first.
             self.follower = HeadphoneFollower::default();
+            self.headsets.want(Vec::new());
             return;
         }
-        let devices = self.devices();
+        let outputs = audio::outputs_with_usb(&self.en);
         let main = audio::default_output_id(&self.en);
-        let Some(next) = self.follower.next_main(&devices, main.as_deref()).cloned() else {
+        let (devices, headsets) = headset::for_following(&mut self.headsets, outputs);
+        for line in self.headsets.take_log() {
+            log(line);
+        }
+        let score = |d: &DeviceInfo| headset::phones_score(&headsets, d);
+        let Some(next) = self
+            .follower
+            .next_main(&devices, main.as_deref(), score)
+            .cloned()
+        else {
             return;
         };
         log(format!("Follow headphones: switching to {}", next.name));

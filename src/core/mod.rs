@@ -6,6 +6,7 @@ pub mod devices;
 pub mod discord;
 pub mod drift;
 pub mod edit;
+pub mod headset;
 pub mod hotkey;
 pub mod mixer;
 pub mod screens;
