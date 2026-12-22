@@ -8,7 +8,7 @@ use crate::core::discord::{Discord, Member};
 use crate::core::edit::{rule_label, Edit};
 use crate::core::headset::FollowHeadphones;
 use crate::core::hotkey::Hotkey;
-use crate::core::mixer::{GroupLevels, Matcher};
+use crate::core::mixer::{GroupLevels, Matcher, MirrorLevel};
 use crate::core::screens::{self, apply_action, level_text, Playing};
 use crate::core::settings::SettingsFile;
 use crate::core::update;
@@ -124,8 +124,8 @@ struct App {
     mirror_waiting: bool,
     /// The next poll takes what's playing as it is, without start levels.
     keep_playing_levels: bool,
-    mirror_level: u8,
-    mirror_muted: bool,
+    /// Dual output's level on the second device.
+    mirror_level: MirrorLevel,
     hotkeys: Vec<i32>,
     tray: Tray,
     osd: Option<Osd>,
@@ -360,7 +360,7 @@ fn run_message_loop(hwnd: HWND) {
 
 impl App {
     fn new(hwnd: HWND, settings: SettingsFile, en: IMMDeviceEnumerator) -> App {
-        let mirror_level = settings.config.mirror.volume;
+        let mirror_level = MirrorLevel::new(settings.config.mirror.volume);
         App {
             hwnd,
             settings,
@@ -378,7 +378,6 @@ impl App {
             settings_notice: None,
             mirror: None,
             mirror_level,
-            mirror_muted: false,
             mirror_waiting: false,
             keep_playing_levels: false,
             hotkeys: Vec::new(),

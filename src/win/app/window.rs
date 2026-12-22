@@ -88,8 +88,8 @@ impl App {
                 let mirror = MirrorView {
                     device: outputs.mirror_device,
                     on: self.mirror.is_some(),
-                    level: self.mirror_level as f32 / 100.0,
-                    muted: self.mirror_muted,
+                    level: self.mirror_level.level(),
+                    muted: self.mirror_level.muted,
                 };
                 Screen::Mixer(screens::mixer_view(
                     config,
@@ -257,7 +257,7 @@ impl App {
         match slot {
             Slot::Group(g) => self.drag_group_level(g, level),
             Slot::Mirror => {
-                self.mirror_level = percent(level);
+                self.mirror_level.set_level(level);
                 self.apply_mirror_gain();
             }
             Slot::Start => {}

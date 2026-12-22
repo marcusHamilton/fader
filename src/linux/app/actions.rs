@@ -206,21 +206,15 @@ impl App {
     }
 
     pub(super) fn mirror_action(&mut self, action: Action) -> (String, String, Option<f32>) {
-        let (level, mute) = apply_action(
-            action,
-            (self.mirror_level as f32 / 100.0, self.mirror_muted),
-            self.settings.config.step,
-        );
-        self.mirror_level = (level * 100.0).round() as u8;
-        self.mirror_muted = mute;
+        let (level, mute) = self.mirror_level.apply(action, self.settings.config.step);
         self.apply_mirror_level();
         ("Second output".into(), level_text(level, mute), Some(level))
     }
 
     pub(super) fn apply_mirror_level(&self) {
         if let Some(d) = &self.dual {
-            let _ = pulse::set_sink_level(&d.to.name, self.mirror_level as f32 / 100.0);
-            let _ = pulse::set_sink_mute(&d.to.name, self.mirror_muted);
+            let _ = pulse::set_sink_level(&d.to.name, self.mirror_level.level());
+            let _ = pulse::set_sink_mute(&d.to.name, self.mirror_level.muted);
         }
     }
 }

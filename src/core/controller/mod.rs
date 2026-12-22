@@ -79,10 +79,7 @@ fn whole_percent(level: f32) -> f32 {
     f32::from(percent(level)) / 100.0
 }
 
-/// A slider position (0.0–1.0) as a whole percentage.
-pub fn percent(level: f32) -> u8 {
-    (level.clamp(0.0, 1.0) * 100.0).round() as u8
-}
+pub use crate::core::mixer::percent;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {

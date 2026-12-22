@@ -6,7 +6,7 @@ use crate::core::config::{Action, AppRule, Config};
 use crate::core::controller::Controller;
 use crate::core::discord::Member;
 use crate::core::edit::{rule_label, KeyKind};
-use crate::core::mixer::{step_level, GroupLevels, Matcher, SessionInfo};
+use crate::core::mixer::{fraction, step_level, GroupLevels, Matcher, SessionInfo};
 use crate::core::view::{
     pretty_app, summarize_apps, DiscordView, GroupEditView, GroupSummary, MirrorView, MixerGroup,
     MixerView, Notice, SettingsView, Slot, UpdatesView,
@@ -59,7 +59,7 @@ pub fn apply_action(action: Action, (cur, muted): (f32, bool), step: u8) -> (f32
     match action {
         Action::Up(_) => (step_level(cur, step, true), false),
         Action::Down(_) => (step_level(cur, step, false), muted),
-        Action::Set(_, v) => (v as f32 / 100.0, muted),
+        Action::Set(_, v) => (fraction(v), muted),
         _ => (cur, !muted),
     }
 }
@@ -166,7 +166,7 @@ pub fn mixer_view(
             }
         }
         let (level, muted) = group_level(config, levels, c, playing, &hits)
-            .or(ch.volume.map(|v| (v as f32 / 100.0, false)))
+            .or(ch.volume.map(|v| (fraction(v), false)))
             .unwrap_or((1.0, false));
         let mut detail = summarize_apps(&names);
         let keys: Vec<String> = [KeyKind::Quieter, KeyKind::Louder]
@@ -218,7 +218,7 @@ pub fn group_view(config: &Config, c: usize, ctl: &Controller) -> Option<GroupEd
     let ch = config.groups.get(c)?;
     let start = match ctl.drag {
         Some((Slot::Start, v)) => Some(v),
-        _ => ch.volume.map(|v| v as f32 / 100.0),
+        _ => ch.volume.map(fraction),
     };
     Some(GroupEditView {
         index: c,

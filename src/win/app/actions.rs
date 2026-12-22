@@ -174,13 +174,7 @@ impl App {
     }
 
     pub(super) fn mirror_level_action(&mut self, action: Action) -> OsdRow {
-        let (level, mute) = apply_action(
-            action,
-            (self.mirror_level as f32 / 100.0, self.mirror_muted),
-            self.settings.config.step,
-        );
-        self.mirror_level = (level * 100.0).round() as u8;
-        self.mirror_muted = mute;
+        let (level, mute) = self.mirror_level.apply(action, self.settings.config.step);
         self.apply_mirror_gain();
         let name = self
             .mirror
@@ -198,11 +192,7 @@ impl App {
 
     pub(super) fn apply_mirror_gain(&self) {
         if let Some(m) = &self.mirror {
-            m.shared.set_gain(if self.mirror_muted {
-                0.0
-            } else {
-                self.mirror_level as f32 / 100.0
-            });
+            m.shared.set_gain(self.mirror_level.gain());
         }
     }
 }

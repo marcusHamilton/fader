@@ -193,7 +193,7 @@ impl GroupLevels {
     /// the last hotkey level, else the group's `volume` setting.
     pub fn start_level(&self, group: &Group, index: usize) -> Option<(f32, bool)> {
         self.get(index)
-            .or(group.volume.map(|v| (v as f32 / 100.0, false)))
+            .or(group.volume.map(|v| (fraction(v), false)))
     }
 
     pub fn clear(&mut self) {
@@ -218,6 +218,60 @@ impl StartLevel<'_> {
             (self.level.clamp(0.0, 1.0) * 100.0).round(),
             if self.muted { " (muted)" } else { "" }
         )
+    }
+}
+
+/// A level (0.0–1.0) as a whole percentage.
+pub fn percent(level: f32) -> u8 {
+    (level.clamp(0.0, 1.0) * 100.0).round() as u8
+}
+
+/// A whole percentage as a level (0.0–1.0).
+pub fn fraction(percent: u8) -> f32 {
+    f32::from(percent) / 100.0
+}
+
+/// Dual output's level on its second device, kept as the whole percent it
+/// shows, with its mute.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MirrorLevel {
+    pub percent: u8,
+    pub muted: bool,
+}
+
+impl MirrorLevel {
+    pub fn new(percent: u8) -> MirrorLevel {
+        MirrorLevel {
+            percent,
+            muted: false,
+        }
+    }
+
+    pub fn level(&self) -> f32 {
+        fraction(self.percent)
+    }
+
+    /// What the second device plays at: nothing while muted.
+    pub fn gain(&self) -> f32 {
+        if self.muted {
+            0.0
+        } else {
+            self.level()
+        }
+    }
+
+    /// Sets the level from a drag, to the nearest whole percent.
+    pub fn set_level(&mut self, level: f32) {
+        self.percent = percent(level);
+    }
+
+    /// Carries out a hotkey, wheel or mute. Returns the new level and mute.
+    pub fn apply(&mut self, action: crate::core::config::Action, step: u8) -> (f32, bool) {
+        let (level, muted) =
+            crate::core::screens::apply_action(action, (self.level(), self.muted), step);
+        self.set_level(level);
+        self.muted = muted;
+        (level, muted)
     }
 }
 

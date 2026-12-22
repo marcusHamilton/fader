@@ -28,7 +28,7 @@ impl App {
         self.levels.clear();
         self.register_hotkeys();
         if mirror_changed {
-            self.mirror_level = self.settings.config.mirror.volume;
+            self.mirror_level.percent = self.settings.config.mirror.volume;
             self.stop_mirror();
             if self.settings.config.mirror.enabled {
                 self.start_mirror_when_ready();

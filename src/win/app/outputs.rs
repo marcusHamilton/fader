@@ -129,11 +129,7 @@ impl App {
                 return false;
             }
         };
-        let gain = if self.mirror_muted {
-            0.0
-        } else {
-            self.mirror_level as f32 / 100.0
-        };
+        let gain = self.mirror_level.gain();
         log(format!("Dual output: {} -> {}", from.name, to.name));
         self.mirror = Some(Mirror::start(from.id, to.id, to.name, gain));
         true

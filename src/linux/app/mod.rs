@@ -11,7 +11,7 @@ use crate::core::discord::{Discord, Member};
 use crate::core::edit::{rule_label, Edit};
 use crate::core::headset::FollowHeadphones;
 use crate::core::hotkey::Hotkey;
-use crate::core::mixer::{is_shell_app, GroupLevels, Matcher};
+use crate::core::mixer::{is_shell_app, GroupLevels, Matcher, MirrorLevel};
 use crate::core::screens::{self, apply_action, level_text, OutputNames, Playing};
 use crate::core::settings::SettingsFile;
 use crate::core::update;
@@ -95,8 +95,8 @@ struct App {
     keys: Vec<Hotkey>,
     grabbed: bool,
     dual: Option<Dual>,
-    mirror_level: u8,
-    mirror_muted: bool,
+    /// Dual output's level on the second device.
+    mirror_level: MirrorLevel,
     win: Option<UiWindow>,
     fonts: Option<Fonts>,
     choices: Vec<Choice>,
@@ -241,7 +241,7 @@ impl App {
             log("Not on X11, so hotkeys come from desktop shortcuts running: fader do \"...\"");
         }
         let mut app = App {
-            mirror_level: settings.config.mirror.volume,
+            mirror_level: MirrorLevel::new(settings.config.mirror.volume),
             settings,
             levels: GroupLevels::default(),
             follow: FollowHeadphones::new(crate::linux::headset::open),
@@ -253,7 +253,6 @@ impl App {
             keys: Vec::new(),
             grabbed: false,
             dual: None,
-            mirror_muted: false,
             win: None,
             fonts: None,
             choices: Vec::new(),
