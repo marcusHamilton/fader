@@ -20,9 +20,16 @@ pub fn summarize_apps(names: &[String]) -> String {
 
 /// `discord` -> `Discord`, `valorant-win64-shipping` -> `Valorant`.
 pub fn pretty_app(exe: &str) -> String {
+    // Someone in Discord keeps their whole name: "Jockie Music (Discord)".
+    if let Some(name) = crate::core::mixer::discord_user(exe) {
+        return format!("{} (Discord)", capitalized(name));
+    }
     let base = exe.split(['-', '_']).next().unwrap_or(exe);
-    let base = if base.is_empty() { exe } else { base };
-    let mut c = base.chars();
+    capitalized(if base.is_empty() { exe } else { base })
+}
+
+fn capitalized(word: &str) -> String {
+    let mut c = word.chars();
     match c.next() {
         Some(f) => f.to_uppercase().chain(c).collect(),
         None => String::new(),

@@ -59,13 +59,16 @@ impl App {
             .collect()
     }
 
-    pub(super) fn playing(list: &[Stream]) -> Vec<Playing> {
+    /// What's playing, as the shared screens and level maths want it: the
+    /// apps, then the people in your Discord voice channel.
+    pub(super) fn playing(list: &[Stream], members: &[Member]) -> Vec<Playing> {
         list.iter()
             .map(|s| Playing {
                 info: s.info.clone(),
                 level: s.level,
                 muted: s.muted,
             })
+            .chain(members.iter().map(Member::playing))
             .collect()
     }
 
@@ -159,7 +162,8 @@ impl App {
         list: &[Stream],
         focused: Option<&str>,
     ) -> (String, String, Option<f32>) {
-        let playing = Self::playing(list);
+        let members = self.discord.members();
+        let playing = Self::playing(list, &members);
         let config = &self.settings.config;
         let plan = match screens::group_plan(config, &self.levels, c, action, &playing, focused) {
             Ok(p) => p,
@@ -169,14 +173,20 @@ impl App {
         let changes: Vec<_> = plan
             .hits
             .iter()
-            .map(|&i| {
-                let s = &list[i];
+            .filter_map(|&i| {
+                let s = list.get(i)?;
                 let level = ((s.level - plan.level).abs() > 0.001).then_some(plan.level);
                 let mute = (s.muted != plan.mute).then_some(plan.mute);
-                (s.index, level, mute)
+                Some((s.index, level, mute))
             })
             .collect();
         pulse::set_streams(&changes);
+        // Past the apps come the people in Discord.
+        for &i in plan.hits.iter().filter(|&&i| i >= list.len()) {
+            if let Some(m) = members.get(i - list.len()) {
+                self.discord.set(m, plan.level, plan.mute);
+            }
+        }
         let (label, level, mute) = (plan.label, plan.level, plan.mute);
         if let Some(group) = config.groups.get(c).cloned() {
             self.levels.remember(&group, c, level, mute);

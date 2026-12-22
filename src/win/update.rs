@@ -1,7 +1,7 @@
 //! Fetching and installing updates on Windows: WinHTTP (built into Windows,
 //! uses the system's proxy settings) and swapping the exe in place.
 
-use crate::core::update::{self, Get, Response, MAX_DOWNLOAD};
+use crate::core::update::{self, Request, Response, MAX_DOWNLOAD};
 use crate::win::registry::Key;
 use crate::win::util::wide;
 use std::ffi::c_void;
@@ -25,16 +25,16 @@ const UNINSTALL_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\
 
 /// One GET, following redirects through `core::update::follow` so the token
 /// is only ever sent to GitHub's API, never to the file host it redirects to.
-pub fn fetch(g: &Get) -> Result<(u32, Vec<u8>), String> {
+pub fn fetch(g: &Request) -> Result<(u32, Vec<u8>), String> {
     update::fetch_following(g, get_once)
 }
 
-fn get_once(g: &Get) -> Result<Response, String> {
+fn get_once(g: &Request) -> Result<Response, String> {
     let (host, path) = split_https(&g.url)?;
     let session = Handle::session()?;
     let connection = session.connect(&host)?;
-    let request = connection.get(&path)?;
-    request.send(&g.headers)?;
+    let request = connection.request(&path, g.form.is_some())?;
+    request.send(&host, &g.headers, g.form.as_deref())?;
     let status = request.status()?;
     let location = if is_redirect(status) {
         Some(request.location()?)
@@ -74,7 +74,7 @@ fn split_https(url: &str) -> Result<(String, String), String> {
 
 fn last_error(what: &str) -> String {
     format!(
-        "Couldn't reach GitHub ({what}: {})",
+        "Couldn't connect ({what}: {})",
         windows::core::Error::from_thread().message()
     )
 }
@@ -126,15 +126,16 @@ impl Handle {
         Handle::checked(raw, "connect")
     }
 
-    /// An HTTPS GET for `path` that never follows redirects by itself.
-    fn get(&self, path: &str) -> Result<Handle, String> {
+    /// An HTTPS GET (or POST) for `path` that never follows redirects by itself.
+    fn request(&self, path: &str, post: bool) -> Result<Handle, String> {
         let path = wide(path);
+        let verb = if post { w!("POST") } else { w!("GET") };
         // SAFETY: a live connection and NUL-terminated strings alive for the
         // call; null accept types mean "anything".
         let raw = unsafe {
             WinHttpOpenRequest(
                 self.0,
-                w!("GET"),
+                verb,
                 PCWSTR(path.as_ptr()),
                 PCWSTR::null(),
                 PCWSTR::null(),
@@ -155,19 +156,31 @@ impl Handle {
         Ok(request)
     }
 
-    fn send(&self, headers: &[(String, String)]) -> Result<(), String> {
-        let text: String = headers
+    fn send(
+        &self,
+        host: &str,
+        headers: &[(String, String)],
+        form: Option<&str>,
+    ) -> Result<(), String> {
+        let mut text: String = headers
             .iter()
             .map(|(k, v)| format!("{k}: {v}\r\n"))
             .collect();
+        if form.is_some() {
+            text.push_str("Content-Type: application/x-www-form-urlencoded\r\n");
+        }
         let units: Vec<u16> = text.encode_utf16().collect();
+        let body = form.unwrap_or("").as_bytes();
+        let body_ptr = (!body.is_empty()).then_some(body.as_ptr().cast::<c_void>());
+        let len = body.len() as u32;
         // SAFETY: a live request; the header slice carries its own length and
-        // lives through the call (WinHTTP copies it).
+        // lives through the call (WinHTTP copies it); the body is `len` bytes
+        // that stay alive until the request has been sent and answered.
         unsafe {
-            WinHttpSendRequest(self.0, Some(&units), None, 0, 0, 0)
-                .map_err(|e| format!("Couldn't reach GitHub: {}", e.message()))?;
+            WinHttpSendRequest(self.0, Some(&units), body_ptr, len, len, 0)
+                .map_err(|e| format!("Couldn't reach {host}: {}", e.message()))?;
             WinHttpReceiveResponse(self.0, std::ptr::null_mut())
-                .map_err(|e| format!("No answer from GitHub: {}", e.message()))
+                .map_err(|e| format!("No answer from {host}: {}", e.message()))
         }
     }
 

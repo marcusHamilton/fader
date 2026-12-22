@@ -35,7 +35,7 @@ pub(super) fn cli(args: &[String]) -> i32 {
         "--apps" => match pulse::try_streams() {
             Ok(list) => {
                 let (settings, _) = SettingsFile::open(path);
-                shared::apps(&settings.config, &App::playing(&list)).print()
+                shared::apps(&settings.config, &App::playing(&list, &[])).print()
             }
             Err(e) => failed(&e),
         },

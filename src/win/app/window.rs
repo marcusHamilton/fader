@@ -54,8 +54,9 @@ impl App {
         }
     }
 
-    /// What's playing, as the shared screens and level maths want it.
-    pub(super) fn playing(list: &[LiveSession]) -> Vec<Playing> {
+    /// What's playing, as the shared screens and level maths want it: the
+    /// apps, then the people in your Discord voice channel.
+    pub(super) fn playing(list: &[LiveSession], members: &[Member]) -> Vec<Playing> {
         list.iter()
             .map(|s| {
                 let (level, muted) = s.level();
@@ -65,6 +66,7 @@ impl App {
                     muted,
                 }
             })
+            .chain(members.iter().map(Member::playing))
             .collect()
     }
 
@@ -92,7 +94,7 @@ impl App {
                 Screen::Mixer(screens::mixer_view(
                     config,
                     &self.levels,
-                    &Self::playing(&list),
+                    &Self::playing(&list, &self.discord.members()),
                     focused.as_deref(),
                     output,
                     mirror,
@@ -106,6 +108,7 @@ impl App {
                 self.output_names(),
                 self.settings_notice.clone(),
                 &self.updater.status,
+                self.discord.notice(),
             )),
             Page::Group(c) => {
                 let shown = self
@@ -257,7 +260,7 @@ impl App {
     /// Sets every app in group `g` to `level`. The apps are looked up once
     /// per drag, not on every movement.
     fn drag_group_level(&mut self, g: usize, level: f32) {
-        if self.drag_sessions.as_ref().map(|(dg, _)| *dg) != Some(g) {
+        if self.drag_sessions.as_ref().map(|(dg, ..)| *dg) != Some(g) {
             let list = audio::sessions(&self.en, &mut self.names);
             let focused = self.front_exe(&list);
             let matcher = Matcher::new(&self.settings.config.groups);
@@ -265,11 +268,20 @@ impl App {
                 .into_iter()
                 .filter(|s| matcher.group_matches(g, &s.info, focused.as_deref()))
                 .collect();
-            self.drag_sessions = Some((g, hits));
+            let members: Vec<Member> = self
+                .discord
+                .members()
+                .into_iter()
+                .filter(|m| matcher.group_matches(g, &m.playing().info, None))
+                .collect();
+            self.drag_sessions = Some((g, hits, members));
         }
-        if let Some((_, hits)) = &self.drag_sessions {
+        if let Some((_, hits, members)) = &self.drag_sessions {
             for session in hits {
                 session.set_level(level);
+            }
+            for m in members {
+                self.discord.set(m, level, m.muted);
             }
         }
         let muted = self.levels.get(g).is_some_and(|l| l.1);

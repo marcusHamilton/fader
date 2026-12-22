@@ -76,6 +76,7 @@ impl App {
     fn group_level_notes(&mut self) -> Vec<MenuItem> {
         let list = audio::sessions(&self.en, &mut self.names);
         let focused = self.front_exe(&list);
+        let playing = Self::playing(&list, &self.discord.members());
         let matcher = Matcher::new(&self.settings.config.groups);
         self.settings
             .config
@@ -83,10 +84,10 @@ impl App {
             .iter()
             .enumerate()
             .map(|(i, group)| {
-                let playing = list
+                let first = playing
                     .iter()
-                    .find(|s| matcher.group_matches(i, &s.info, focused.as_deref()));
-                let value = match playing.map(LiveSession::level) {
+                    .find(|p| matcher.group_matches(i, &p.info, focused.as_deref()));
+                let value = match first.map(|p| (p.level, p.muted)) {
                     Some((_, true)) => "muted".to_string(),
                     Some((level, false)) => format!("{}%", percent(level)),
                     None => "not playing".into(),
@@ -132,7 +133,7 @@ impl App {
             CMD_APP_BROWSE => ui::choose_exe(owner).map(|p| AppRule::Exe(normalize_exe(&p))),
             id if (CMD_APP..CMD_APP_OTHER).contains(&id) => playing
                 .get((id - CMD_APP) as usize)
-                .map(|exe| AppRule::Exe(exe.clone())),
+                .map(|exe| AppRule::for_exe(exe)),
             _ => None,
         }
     }
@@ -140,9 +141,15 @@ impl App {
     /// Exe names of apps playing now that aren't already in group `g`.
     fn playing_apps_not_in(&mut self, g: usize) -> Vec<String> {
         let sessions = audio::sessions(&self.en, &mut self.names);
+        let members: Vec<_> = self
+            .discord
+            .members()
+            .iter()
+            .map(|m| m.playing().info)
+            .collect();
         self.settings
             .config
-            .apps_to_offer(g, sessions.iter().map(|s| &s.info))
+            .apps_to_offer(g, sessions.iter().map(|s| &s.info).chain(&members))
     }
 
     fn add_app_items(&self, g: usize, playing: &[String]) -> Vec<MenuItem> {
@@ -151,7 +158,7 @@ impl App {
             items.push(MenuItem::note("Nothing else is playing"));
         }
         for (i, exe) in playing.iter().enumerate() {
-            let rule = AppRule::Exe(exe.clone());
+            let rule = AppRule::for_exe(exe);
             items.push(MenuItem::action(
                 CMD_APP + i as u32,
                 self.moving_label(g, &rule, pretty_app(exe)),

@@ -14,6 +14,10 @@ pub(super) fn layout_settings(l: &mut Layout, v: &SettingsView, t: &Theme, ui: &
     let y = settings_file_card(l, t, ui, y) + GAP;
     let y = backup_card(l, v, t, ui, y);
     let y = updates_card(l, &v.updates, t, ui, y);
+    let y = match &v.discord {
+        Some(d) => discord_card(l, t, d, y + GAP - 6.0),
+        None => y,
+    };
     l.prims.push(Prim::Text {
         r: Rect::new(PAD + 4.0, y, WIDTH - 2.0 * PAD - 8.0, 26.0),
         text: v.version.clone(),
@@ -214,6 +218,15 @@ fn updates_card(l: &mut Layout, u: &UpdatesView, t: &Theme, ui: &Interaction, y:
         u.auto,
         Hit::AutoUpdateSwitch,
     );
+    card.bottom() + 6.0
+}
+
+/// Where the link to Discord stands, in one row. Returns the card's bottom.
+fn discord_card(l: &mut Layout, t: &Theme, d: &Notice, y: f32) -> f32 {
+    let card = Rect::new(PAD, y, WIDTH - 2.0 * PAD, ROW_H);
+    card_box(l, t, card, t.card);
+    let color = if d.error { DANGER } else { t.text2 };
+    title_and_detail(l, t, card, card.w - 40.0, ("Discord", &d.text), color);
     card.bottom() + 6.0
 }
 

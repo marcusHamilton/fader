@@ -148,15 +148,17 @@ pub fn read_token(dir: &std::path::Path) -> Option<String> {
 pub const CHECK_EVERY: std::time::Duration = std::time::Duration::from_secs(6 * 3600);
 pub const FIRST_CHECK: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// One HTTP GET: the address and the headers to send with it.
+/// One HTTPS request: the address, the headers to send with it, and for a
+/// POST its form body (`a=1&b=2`). Without a form it's a GET.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Get {
+pub struct Request {
     pub url: String,
     pub headers: Vec<(String, String)>,
+    pub form: Option<String>,
 }
 
 impl Source {
-    fn api(&self, path: &str, accept: &str) -> Get {
+    fn api(&self, path: &str, accept: &str) -> Request {
         let mut headers = vec![
             ("Accept".into(), accept.into()),
             ("User-Agent".into(), "Fader-updater".into()),
@@ -165,19 +167,20 @@ impl Source {
         if let Some(t) = &self.token {
             headers.push(("Authorization".into(), format!("Bearer {t}")));
         }
-        Get {
+        Request {
             url: format!("https://api.github.com/repos/{}{path}", self.repo),
             headers,
+            form: None,
         }
     }
 
     /// The newest release, as GitHub describes it (JSON with its files).
-    pub fn latest_release(&self) -> Get {
+    pub fn latest_release(&self) -> Request {
         self.api("/releases/latest", "application/vnd.github+json")
     }
 
     /// One file of that release, by the id GitHub gave it.
-    pub fn asset_download(&self, asset_id: u64) -> Get {
+    pub fn asset_download(&self, asset_id: u64) -> Request {
         self.api(
             &format!("/releases/assets/{asset_id}"),
             "application/octet-stream",
@@ -217,7 +220,7 @@ fn host_of(url: &str) -> Option<&str> {
 /// The request for a redirect GitHub answered with. Only HTTPS is followed,
 /// and the token is dropped when the redirect leaves the host it was for,
 /// so file hosts never see it. Both platforms follow redirects through this.
-pub fn follow(g: &Get, location: &str) -> Result<Get, String> {
+pub fn follow(g: &Request, location: &str) -> Result<Request, String> {
     let from = host_of(&g.url).ok_or("The update address isn't valid.")?;
     let url = if location.starts_with('/') && !location.starts_with("//") {
         format!("https://{from}{location}")
@@ -231,7 +234,12 @@ pub fn follow(g: &Get, location: &str) -> Result<Get, String> {
         .filter(|(k, _)| to.eq_ignore_ascii_case(from) || !k.eq_ignore_ascii_case("Authorization"))
         .cloned()
         .collect();
-    Ok(Get { url, headers })
+    // A redirect is always fetched with GET.
+    Ok(Request {
+        url,
+        headers,
+        form: None,
+    })
 }
 
 /// What one HTTP GET got back, before any redirect is followed.
@@ -248,8 +256,8 @@ const MAX_REDIRECTS: usize = 5;
 /// Runs `get_once` and follows redirects through `follow`, so neither
 /// platform has its own redirect rules.
 pub fn fetch_following(
-    g: &Get,
-    get_once: impl Fn(&Get) -> Result<Response, String>,
+    g: &Request,
+    get_once: impl Fn(&Request) -> Result<Response, String>,
 ) -> Result<(u32, Vec<u8>), String> {
     let mut g = g.clone();
     for _ in 0..=MAX_REDIRECTS {
@@ -261,7 +269,7 @@ pub fn fetch_following(
             _ => return Ok((response.status, response.body)),
         }
     }
-    Err("Too many redirects from GitHub.".into())
+    Err("Too many redirects.".into())
 }
 
 /// The most a release file may be; anything bigger isn't Fader.
@@ -269,9 +277,9 @@ pub const MAX_DOWNLOAD: u64 = 64 * 1024 * 1024;
 
 /// One HTTP GET done by the platform: status code and body, following
 /// redirects without sending the token on to another host.
-pub type Fetch<'a> = &'a dyn Fn(&Get) -> Result<(u32, Vec<u8>), String>;
+pub type Fetch<'a> = &'a dyn Fn(&Request) -> Result<(u32, Vec<u8>), String>;
 
-fn fetch_ok(fetch: Fetch, g: &Get, private: bool) -> Result<Vec<u8>, String> {
+fn fetch_ok(fetch: Fetch, g: &Request, private: bool) -> Result<Vec<u8>, String> {
     match fetch(g)? {
         (200, body) => Ok(body),
         (status, _) => Err(http_problem(status, private)),
@@ -522,7 +530,7 @@ mod tests {
     fn checks_and_downloads_through_a_fetcher() {
         let body = b"hello".to_vec();
         let release = r#"{"assets":[{"name":"latest.json","id":1},{"name":"fader.exe","id":2},{"name":"fader","id":3}]}"#;
-        let fetch = |g: &Get| -> Result<(u32, Vec<u8>), String> {
+        let fetch = |g: &Request| -> Result<(u32, Vec<u8>), String> {
             Ok(if g.url.ends_with("/releases/latest") {
                 (200, release.as_bytes().to_vec())
             } else if g.url.ends_with("/assets/1") {
@@ -542,7 +550,7 @@ mod tests {
         let m = check(&fetch, &src, 3).unwrap().expect("newer");
         assert_eq!(download(&fetch, &src, &m).unwrap(), b"hello");
 
-        let tampered = |g: &Get| -> Result<(u32, Vec<u8>), String> {
+        let tampered = |g: &Request| -> Result<(u32, Vec<u8>), String> {
             if g.url.ends_with("/assets/2") || g.url.ends_with("/assets/3") {
                 Ok((200, b"hellx".to_vec()))
             } else {
@@ -550,7 +558,7 @@ mod tests {
             }
         };
         assert!(download(&tampered, &src, &m).is_err());
-        let denied = |_: &Get| -> Result<(u32, Vec<u8>), String> { Ok((404, Vec::new())) };
+        let denied = |_: &Request| -> Result<(u32, Vec<u8>), String> { Ok((404, Vec::new())) };
         assert!(check(&denied, &src, 0).unwrap_err().contains("token"));
     }
 
@@ -623,9 +631,10 @@ mod tests {
 
     #[test]
     fn redirects_are_followed_and_the_token_stays_with_github() {
-        let g = Get {
+        let g = Request {
             url: "https://api.github.com/a".into(),
             headers: vec![("Authorization".into(), "Bearer t".into())],
+            form: None,
         };
         let seen = std::cell::RefCell::new(Vec::new());
         let got = fetch_following(&g, |g| {
@@ -661,9 +670,10 @@ mod tests {
 
     #[test]
     fn endless_redirects_give_up() {
-        let g = Get {
+        let g = Request {
             url: "https://api.github.com/a".into(),
             headers: Vec::new(),
+            form: None,
         };
         let got = fetch_following(&g, |_| {
             Ok(Response {

@@ -76,7 +76,7 @@ impl App {
                 Screen::Mixer(screens::mixer_view(
                     &self.settings.config,
                     &self.levels,
-                    &Self::playing(&list),
+                    &Self::playing(&list, &self.discord.members()),
                     focused.as_deref(),
                     output,
                     mirror,
@@ -94,6 +94,7 @@ impl App {
                 self.output_names(),
                 self.notice.clone(),
                 &self.updater.status,
+                self.discord.notice(),
             )),
             Page::Picker(p) => Screen::Picker(self.picker(p)),
         }
@@ -164,7 +165,13 @@ impl App {
     fn app_picker(&self, g: usize) -> (PickerView, Vec<Choice>) {
         let config = &self.settings.config;
         let streams = self.streams();
-        let playing = config.apps_to_offer(g, streams.iter().map(|s| &s.info));
+        let members: Vec<_> = self
+            .discord
+            .members()
+            .iter()
+            .map(|m| m.playing().info)
+            .collect();
+        let playing = config.apps_to_offer(g, streams.iter().map(|s| &s.info).chain(&members));
         let moves_from = |rule: &AppRule| {
             config
                 .group_holding(rule, g)
@@ -173,7 +180,7 @@ impl App {
         let mut items = Vec::new();
         let mut choices = Vec::new();
         for exe in playing {
-            let rule = AppRule::Exe(exe.clone());
+            let rule = AppRule::for_exe(&exe);
             items.push(PickItem {
                 label: pretty_app(&exe),
                 detail: moves_from(&rule).unwrap_or_else(|| "Playing now".into()),
@@ -323,16 +330,24 @@ impl App {
     /// Sets every app in group `g` to `level`. The streams are looked up
     /// once per drag, not on every movement.
     fn drag_group_level(&mut self, g: usize, level: f32) {
-        if self.drag.as_ref().map(|(dg, _)| *dg) != Some(g) {
+        if self.drag.as_ref().map(|(dg, ..)| *dg) != Some(g) {
             let list = self.streams();
             let focused = self.front_exe(&list);
-            let playing = Self::playing(&list);
+            let members = self.discord.members();
+            let playing = Self::playing(&list, &members);
             let hits = screens::group_hits(&self.settings.config, g, &playing, focused.as_deref());
-            self.drag = Some((g, hits.iter().map(|&i| list[i].index).collect()));
+            let streams = hits.iter().filter_map(|&i| list.get(i)).map(|s| s.index);
+            let people = hits
+                .iter()
+                .filter_map(|&i| members.get(i.checked_sub(list.len())?));
+            self.drag = Some((g, streams.collect(), people.cloned().collect()));
         }
-        if let Some((_, streams)) = &self.drag {
+        if let Some((_, streams, people)) = &self.drag {
             let changes: Vec<_> = streams.iter().map(|&s| (s, Some(level), None)).collect();
             pulse::set_streams(&changes);
+            for m in people {
+                self.discord.set(m, level, m.muted);
+            }
         }
         let muted = self.levels.get(g).is_some_and(|l| l.1);
         if let Some(group) = self.settings.config.groups.get(g).cloned() {

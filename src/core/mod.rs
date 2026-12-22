@@ -3,6 +3,7 @@ pub mod cli;
 pub mod config;
 pub mod controller;
 pub mod devices;
+pub mod discord;
 pub mod drift;
 pub mod edit;
 pub mod hotkey;

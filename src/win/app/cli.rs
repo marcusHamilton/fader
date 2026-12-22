@@ -32,7 +32,7 @@ pub(super) fn cli(args: &[String]) -> i32 {
         "--devices" => with_audio(list_devices),
         "--apps" => with_audio(|devices| {
             let list = audio::sessions(devices, &mut NameCache::default());
-            shared::apps(&settings_config(), &App::playing(&list)).print()
+            shared::apps(&settings_config(), &App::playing(&list, &[])).print()
         }),
         "--check" => shared::check(&file_arg.map_or(path, PathBuf::from)).print(),
         "--check-mirror" => with_audio(check_mirror),

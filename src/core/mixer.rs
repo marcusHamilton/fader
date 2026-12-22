@@ -13,6 +13,16 @@ pub struct SessionInfo {
     pub system: bool,
 }
 
+/// What a Discord voice channel member's `exe` starts with in the playing
+/// list, and how a group names one: `discord:rythm`.
+pub const DISCORD_PREFIX: &str = "discord:";
+
+/// The Discord username in a playing-list entry, if it is a voice channel
+/// member rather than an app.
+pub fn discord_user(exe: &str) -> Option<&str> {
+    exe.strip_prefix(DISCORD_PREFIX)
+}
+
 /// `C:\Games\Foo\Foo-Win64.EXE` -> `foo-win64`.
 pub fn normalize_exe(name: &str) -> String {
     let file = name.trim().rsplit(['\\', '/']).next().unwrap_or("");
@@ -87,6 +97,11 @@ impl<'a> Matcher<'a> {
         match rule {
             AppRule::System => s.system,
             _ if s.system => false,
+            AppRule::DiscordUser(name) => {
+                discord_user(&s.exe).is_some_and(|u| u.eq_ignore_ascii_case(name))
+            }
+            // People in Discord are only ever in a group by name.
+            _ if discord_user(&s.exe).is_some() => false,
             AppRule::Exe(e) => *e == s.exe,
             AppRule::Other => {
                 !self.claimed.contains(s.exe.as_str())
@@ -117,6 +132,12 @@ impl<'a> Matcher<'a> {
                 .groups
                 .iter()
                 .position(|c| c.apps.contains(&AppRule::System));
+        }
+        if discord_user(&s.exe).is_some() {
+            return self
+                .groups
+                .iter()
+                .position(|c| c.apps.iter().any(|r| self.rule_matches(r, s, None)));
         }
         self.groups
             .iter()

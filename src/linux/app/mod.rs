@@ -9,6 +9,7 @@ use crate::core::controller::{Page, Pick, UiCmd};
 use crate::core::devices::{
     mirror_after_switch, next_in_cycle, pick_device, DeviceInfo, HeadphoneFollower,
 };
+use crate::core::discord::{Discord, Member};
 use crate::core::edit::{rule_label, Edit};
 use crate::core::hotkey::Hotkey;
 use crate::core::mixer::{is_shell_app, GroupLevels, Matcher};
@@ -97,7 +98,9 @@ struct App {
     choices: Vec<Choice>,
     notice: Option<Notice>,
     /// The streams being dragged, read once at the start of a drag.
-    drag: Option<(usize, Vec<u32>)>,
+    drag: Option<(usize, Vec<u32>, Vec<Member>)>,
+    /// People in your Discord voice channel, through your own Discord app.
+    discord: Discord,
     send: Post,
     next_poll: Instant,
     updater: update::Updater,
@@ -251,6 +254,7 @@ impl App {
             choices: Vec::new(),
             notice: None,
             drag: None,
+            discord: Discord::default(),
             send,
             next_poll: Instant::now(),
             updater: update::Updater::default(),
@@ -306,12 +310,28 @@ impl App {
         self.routed.retain(|i, _| present.contains(i));
         self.stop_dual_if_unplugged();
         self.follow_headphones();
+        self.poll_discord(false);
         let busy = self
             .win
             .as_ref()
             .is_some_and(|w| w.ctl.drag.is_some() || w.ctl.page != Page::Mixer);
         if !busy {
             self.refresh_window();
+        }
+    }
+
+    /// Keeps the Discord link as the settings ask and shows what it has to
+    /// say. The window redraws on the next poll, as for apps.
+    fn poll_discord(&mut self, again: bool) {
+        let config = &self.settings.config.discord;
+        self.discord
+            .sync(config, &self.settings.path, linux_update::fetch, again);
+        let (news, lines) = self.discord.take_news();
+        for line in lines {
+            log(line);
+        }
+        for line in news {
+            notify("Discord", &line);
         }
     }
 
@@ -463,6 +483,7 @@ impl App {
             }
         }
         self.sync_startup();
+        self.poll_discord(true);
         self.poll();
         self.refresh_window();
         log("Settings reloaded");

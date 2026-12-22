@@ -226,6 +226,7 @@ pub fn settings_view(
     outputs: OutputNames,
     notice: Option<Notice>,
     update: &crate::core::update::Status,
+    discord: Option<Notice>,
 ) -> SettingsView {
     SettingsView {
         output: outputs.main,
@@ -242,6 +243,7 @@ pub fn settings_view(
             action: update.action().map(str::to_string),
             error: matches!(update, crate::core::update::Status::Failed(_)),
         },
+        discord,
     }
 }
 

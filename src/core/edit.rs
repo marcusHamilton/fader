@@ -1,9 +1,9 @@
 //! Changes made from the group editor, and writing the settings back out.
 //! Every edit goes through here so the file on disk always parses again.
 
-use crate::core::config::{Action, AppRule, Binding, Config, Group, Target};
+use crate::core::config::{Action, AppRule, Binding, Config, Group, Target, DISCORD_REDIRECT};
 use crate::core::hotkey::Hotkey;
-use crate::core::mixer::SessionInfo;
+use crate::core::mixer::{SessionInfo, DISCORD_PREFIX};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyKind {
@@ -82,6 +82,7 @@ pub fn rule_text(r: &AppRule) -> String {
         AppRule::Focused => "@focused".into(),
         AppRule::Other => "@other".into(),
         AppRule::System => "@system".into(),
+        AppRule::DiscordUser(name) => format!("{DISCORD_PREFIX}{name}"),
     }
 }
 
@@ -92,6 +93,9 @@ pub fn rule_label(r: &AppRule) -> String {
         AppRule::Focused => "Window in front".into(),
         AppRule::Other => "Everything else".into(),
         AppRule::System => SYSTEM_SOUNDS.into(),
+        AppRule::DiscordUser(name) => {
+            crate::core::view::pretty_app(&format!("{DISCORD_PREFIX}{name}"))
+        }
     }
 }
 
@@ -182,7 +186,7 @@ impl Config {
             let fresh = !session.system
                 && !session.exe.is_empty()
                 && !offer.contains(&session.exe)
-                && !here.contains(&AppRule::Exe(session.exe.clone()));
+                && !here.contains(&AppRule::for_exe(&session.exe));
             if fresh {
                 offer.push(session.exe.clone());
             }
@@ -395,6 +399,15 @@ impl Config {
         o.push_str(&format!("\n[updates]\nauto = {}\n", self.updates.auto));
         if !self.updates.repo.is_empty() {
             o.push_str(&format!("repo = {}\n", q(&self.updates.repo)));
+        }
+        if self.discord.enabled() {
+            o.push_str(&format!(
+                "\n[discord]\nclient_id = {}\n",
+                q(&self.discord.client_id)
+            ));
+            if self.discord.redirect != DISCORD_REDIRECT {
+                o.push_str(&format!("redirect = {}\n", q(&self.discord.redirect)));
+            }
         }
         o.push_str("\n[hotkeys]\n");
         for b in &self.bindings {

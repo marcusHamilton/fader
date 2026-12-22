@@ -7,6 +7,7 @@ use crate::core::controller::percent;
 use crate::core::devices::{
     mirror_after_switch, next_in_cycle, pick_device, DeviceInfo, HeadphoneFollower,
 };
+use crate::core::discord::{Discord, Member};
 use crate::core::edit::{rule_label, Edit};
 use crate::core::hotkey::Hotkey;
 use crate::core::mixer::{GroupLevels, Matcher};
@@ -130,7 +131,11 @@ struct App {
     tip: String,
     taskbar_created: u32,
     flyout: Option<Flyout>,
-    drag_sessions: Option<(usize, Vec<LiveSession>)>,
+    drag_sessions: Option<(usize, Vec<LiveSession>, Vec<Member>)>,
+    /// People in your Discord voice channel, through your own Discord app.
+    discord: Discord,
+    /// The Discord members the window last showed.
+    shown_members: Vec<Member>,
     updater: update::Updater,
 }
 
@@ -381,6 +386,8 @@ impl App {
             tip: String::new(),
             flyout: None,
             drag_sessions: None,
+            discord: Discord::default(),
+            shown_members: Vec::new(),
             updater: update::Updater::default(),
             // SAFETY: a static name; returns a message number.
             taskbar_created: unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
@@ -528,6 +535,27 @@ impl App {
         self.check_mirror();
         self.route_apps(&list);
         self.follow_headphones();
+        self.poll_discord(false);
+    }
+
+    /// Keeps the Discord link as the settings ask, shows what it has to
+    /// say, and redraws the mixer when someone joins, leaves or changes.
+    fn poll_discord(&mut self, again: bool) {
+        let config = &self.settings.config.discord;
+        self.discord
+            .sync(config, &self.settings.path, win_update::fetch, again);
+        let (news, lines) = self.discord.take_news();
+        for line in lines {
+            log(line);
+        }
+        for line in news {
+            self.tray.notify("Discord", &line, false);
+        }
+        let members = self.discord.members();
+        if members != self.shown_members {
+            self.shown_members = members;
+            self.refresh_flyout();
+        }
     }
 
     /// Apps that just started join their group at its current level.
@@ -651,6 +679,7 @@ impl App {
         }
         self.unroute_removed();
         self.sync_startup();
+        self.poll_discord(true);
         self.poll();
         self.update_tip();
         // The window may show groups that are gone now.

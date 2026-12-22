@@ -229,6 +229,10 @@ fn every_settings_row_works_from_anywhere_on_it() {
             action: Some("Check now".into()),
             error: false,
         },
+        discord: Some(Notice {
+            text: "Connected".into(),
+            error: false,
+        }),
     };
     let l = lay(&Screen::Settings(v));
     assert!(l

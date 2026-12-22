@@ -121,7 +121,8 @@ impl App {
         list: &[LiveSession],
         focused: Option<&str>,
     ) -> OsdRow {
-        let playing = Self::playing(list);
+        let members = self.discord.members();
+        let playing = Self::playing(list, &members);
         let config = &self.settings.config;
         let plan = match screens::group_plan(config, &self.levels, c, action, &playing, focused) {
             Ok(p) => p,
@@ -136,9 +137,19 @@ impl App {
         };
         // Every app in the group lands on the same level and mute.
         for &i in &plan.hits {
-            list[i].set_level(plan.level);
-            if playing[i].muted != plan.mute {
-                list[i].set_mute(plan.mute);
+            match list.get(i) {
+                Some(session) => {
+                    session.set_level(plan.level);
+                    if playing[i].muted != plan.mute {
+                        session.set_mute(plan.mute);
+                    }
+                }
+                // Past the apps come the people in Discord.
+                None => {
+                    if let Some(m) = members.get(i - list.len()) {
+                        self.discord.set(m, plan.level, plan.mute);
+                    }
+                }
             }
         }
         if let Some(group) = config.groups.get(c).cloned() {

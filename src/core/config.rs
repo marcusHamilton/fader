@@ -3,7 +3,7 @@
 //! so mistakes show as one clear message instead of odd behaviour later.
 
 use crate::core::hotkey::Hotkey;
-use crate::core::mixer::normalize_exe;
+use crate::core::mixer::{normalize_exe, DISCORD_PREFIX};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::fmt;
@@ -25,6 +25,33 @@ pub struct Config {
     pub follow_headphones: bool,
     pub bindings: Vec<Binding>,
     pub updates: UpdateConfig,
+    pub discord: DiscordConfig,
+}
+
+/// Controlling people in your Discord voice channel (a music bot, say),
+/// through your own Discord app. Off until `client_id` is filled in.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DiscordConfig {
+    /// The Application ID of your app in the Discord Developer Portal.
+    pub client_id: String,
+    /// A redirect the app lists under OAuth2; Discord asks for one when
+    /// Fader trades the sign-in for a token.
+    pub redirect: String,
+}
+
+impl Default for DiscordConfig {
+    fn default() -> Self {
+        DiscordConfig {
+            client_id: String::new(),
+            redirect: DISCORD_REDIRECT.into(),
+        }
+    }
+}
+
+impl DiscordConfig {
+    pub fn enabled(&self) -> bool {
+        !self.client_id.is_empty()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -54,6 +81,20 @@ pub enum AppRule {
     Other,
     /// Windows' own sounds.
     System,
+    /// Someone in your Discord voice channel, by their lowercased username
+    /// (`discord:rythm`). Their volume is set inside Discord.
+    DiscordUser(String),
+}
+
+impl AppRule {
+    /// The rule for an entry of the playing list: an app by its exe name,
+    /// or someone in your Discord voice channel.
+    pub fn for_exe(exe: &str) -> AppRule {
+        match crate::core::mixer::discord_user(exe) {
+            Some(name) => AppRule::DiscordUser(name.to_lowercase()),
+            None => AppRule::Exe(exe.to_string()),
+        }
+    }
 }
 
 /// The settings of an empty file: no groups, keys or routes, and every
@@ -79,6 +120,7 @@ impl Default for Config {
                 auto: true,
                 repo: String::new(),
             },
+            discord: DiscordConfig::default(),
         }
     }
 }
@@ -187,6 +229,8 @@ struct Raw {
     #[serde(default)]
     hotkeys: BTreeMap<String, String>,
     #[serde(default)]
+    discord: RawDiscord,
+    #[serde(default)]
     updates: RawUpdates,
 }
 
@@ -280,6 +324,18 @@ struct RawRoute {
 
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
+struct RawDiscord {
+    #[serde(default)]
+    client_id: String,
+    #[serde(default)]
+    redirect: String,
+}
+
+/// The redirect Fader uses when the settings don't name one.
+pub const DISCORD_REDIRECT: &str = "http://localhost";
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
 struct RawOutputs {
     #[serde(default)]
     cycle: Vec<String>,
@@ -299,6 +355,7 @@ impl Config {
         let routes = parse_routes(raw.route, &mut errors);
         let bindings = parse_bindings(&raw.hotkeys, &groups, &mut errors);
         let repo = parse_repo(&raw.updates.repo, &mut errors);
+        let discord = parse_discord(raw.discord, &mut errors);
         if !errors.0.is_empty() {
             return Err(ConfigError(errors.0));
         }
@@ -327,6 +384,7 @@ impl Config {
                 auto: raw.updates.auto,
                 repo,
             },
+            discord,
         })
     }
 
@@ -409,12 +467,42 @@ fn parse_group(raw: RawGroup, earlier: &[Group], errors: &mut Errors) -> Option<
     })
 }
 
+/// `[discord]`: the app's id is a long number, so a pasted secret or token
+/// is caught before it's ever sent anywhere.
+fn parse_discord(raw: RawDiscord, errors: &mut Errors) -> DiscordConfig {
+    let client_id = raw.client_id.trim().to_string();
+    if !client_id.is_empty()
+        && !(client_id.len() <= 25 && client_id.bytes().all(|b| b.is_ascii_digit()))
+    {
+        errors.add(
+            "discord.client_id should be your app's Application ID, a long number from the Discord Developer Portal",
+        );
+    }
+    let redirect = raw.redirect.trim();
+    if !redirect.is_empty() && !redirect.starts_with("http://") && !redirect.starts_with("https://")
+    {
+        errors.add("discord.redirect should be a web address, like http://localhost");
+    }
+    DiscordConfig {
+        client_id,
+        redirect: if redirect.is_empty() {
+            DISCORD_REDIRECT.to_string()
+        } else {
+            redirect.to_string()
+        },
+    }
+}
+
 /// An app in a group: an exe name, or one of the special names.
 fn parse_app_rule(app: &str) -> Result<AppRule, String> {
     match app.trim().to_ascii_lowercase().as_str() {
         "@focused" | "@game" => Ok(AppRule::Focused),
         "@other" | "@everything-else" => Ok(AppRule::Other),
         "@system" => Ok(AppRule::System),
+        s if s.starts_with(DISCORD_PREFIX) => match s[DISCORD_PREFIX.len()..].trim() {
+            "" => Err(format!("has \"{app}\" with no Discord name after it")),
+            name => Ok(AppRule::DiscordUser(name.to_string())),
+        },
         s if s.starts_with('@') => Err(format!(
             "uses \"{app}\"; the special names are @focused, @other and @system"
         )),
@@ -435,6 +523,7 @@ fn check_one_group_per_app(groups: &[Group], errors: &mut Errors) {
                 AppRule::Focused => "@focused".into(),
                 AppRule::Other => "@other".into(),
                 AppRule::System => "@system".into(),
+                AppRule::DiscordUser(name) => format!("{DISCORD_PREFIX}{name}"),
             };
             match seen.insert(name.clone(), &group.name) {
                 Some(earlier) if earlier != group.name => errors.add(format!(

@@ -66,6 +66,8 @@ pub struct SettingsView {
     /// The result of the last export or import.
     pub message: Option<Notice>,
     pub updates: UpdatesView,
+    /// Where the link to Discord stands, once `[discord]` is set up.
+    pub discord: Option<Notice>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

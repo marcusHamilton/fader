@@ -158,6 +158,10 @@ mod shots {
                 action: Some("Check now".into()),
                 error: false,
             },
+            discord: Some(Notice {
+                text: "Connected, with 2 others in your voice channel".into(),
+                error: false,
+            }),
         })
     }
 
