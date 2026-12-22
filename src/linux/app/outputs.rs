@@ -53,14 +53,15 @@ impl App {
             .into_iter()
             .zip(sinks.iter().map(|s| s.usb))
             .collect();
-        let (devices, headsets) = headset::for_following(&mut self.headsets, outputs);
+        let seen = headset::for_following(&mut self.headsets, outputs);
         for line in self.headsets.take_log() {
             log(line);
         }
-        let score = |d: &DeviceInfo| headset::phones_score(&headsets, d);
+        self.follower.already_there(&seen.quiet);
+        let score = |d: &DeviceInfo| headset::phones_score(&seen.headsets, d);
         let Some(next) = self
             .follower
-            .next_main(&devices, main.as_deref(), score)
+            .next_main(&seen.present, main.as_deref(), score)
             .cloned()
         else {
             return;

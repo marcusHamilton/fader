@@ -61,12 +61,10 @@ pub fn adopt_discord_levels(config: &Config, levels: &mut GroupLevels, changed: 
     let m = Matcher::new(&config.groups);
     let mut any = false;
     for member in changed {
-        let info = member.playing().info;
-        for (g, group) in config.groups.iter().enumerate() {
-            if m.group_matches(g, &info, None) {
-                levels.remember(group, g, member.level, member.muted);
-                any = true;
-            }
+        // The group that names them, as for an app's starting level.
+        if let Some(g) = m.named_group(&member.playing().info) {
+            levels.remember(&config.groups[g], g, member.level, member.muted);
+            any = true;
         }
     }
     any

@@ -375,10 +375,12 @@ pub fn merge_reading(
                 changed.push(m.clone());
                 return m;
             }
-            let same = before
+            // Someone who just joined (or the first reading) isn't a change:
+            // their group keeps its level until a slider moves in Discord.
+            let moved = before
                 .iter()
-                .any(|b| b.id == m.id && b.level == m.level && b.muted == m.muted);
-            if !same {
+                .any(|b| b.id == m.id && (b.level != m.level || b.muted != m.muted));
+            if moved {
                 changed.push(m.clone());
             }
             m
@@ -1118,9 +1120,9 @@ mod tests {
         assert!(changed.is_empty());
         let (_, changed) = merge_reading(&before, vec![person(0.5, true, 14.0)], &mut none, later);
         assert_eq!(changed.len(), 1, "a mute in Discord counts");
-        // Someone who just joined brings their Discord level with them.
+        // Someone who just joined keeps the group's level.
         let (_, changed) = merge_reading(&[], vec![person(0.5, false, 14.0)], &mut none, later);
-        assert_eq!(changed.len(), 1);
+        assert!(changed.is_empty());
 
         // An ask that never went out stops holding the level after a while.
         let mut lost = asked(0.4, None, t0);

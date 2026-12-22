@@ -113,6 +113,18 @@ pub struct HeadphoneFollower {
 }
 
 impl HeadphoneFollower {
+    /// Says these outputs were there all along, so their showing up again
+    /// at the next look isn't headphones being plugged in.
+    pub fn already_there(&mut self, ids: &[String]) {
+        if let Some(known) = &mut self.known {
+            for id in ids {
+                if !known.contains(id) {
+                    known.push(id.clone());
+                }
+            }
+        }
+    }
+
     /// Takes a look at the outputs there are. `phones` says how much a
     /// device is headphones (0 for not), as headphones_score does by name.
     /// Returns the device that should become the main output, when it
@@ -124,7 +136,14 @@ impl HeadphoneFollower {
         phones: impl Fn(&DeviceInfo) -> u8,
     ) -> Option<&'a DeviceInfo> {
         let main_device = main.and_then(|m| devices.iter().find(|d| d.id == m));
-        let main_is_phones = main_device.is_some_and(|d| phones(d) > 0);
+        // Headphones that stopped counting (switched off) but are still
+        // playing keep counting as headphones, so a switch back that
+        // failed is tried again on the next look.
+        let still_playing = |(id, phones): &(String, bool)| *phones && Some(id.as_str()) == main;
+        let main_is_phones = match main_device {
+            Some(d) => phones(d) > 0,
+            None => self.last_main.as_ref().is_some_and(still_playing),
+        };
         let next = self.decide(devices, main, main_is_phones, &phones);
         // Noted after deciding: what the system fell back to when the
         // headphones went is no place to go back to.
@@ -286,6 +305,11 @@ mod tests {
         // Windows still plays on it.
         let off = [tv, speakers.clone()];
         assert_eq!(f.next_main_n(&off, Some("hp")), Some(&speakers));
+        // The switch back failed: it's tried again at the next look.
+        let mut h = HeadphoneFollower::default();
+        h.next_main_n(&all, Some("hp"));
+        assert_eq!(h.next_main_n(&off, Some("hp")), Some(&speakers));
+        assert_eq!(h.next_main_n(&off, Some("hp")), Some(&speakers), "again");
         // Had the system moved on by itself, its pick would stand.
         let mut g = HeadphoneFollower::default();
         g.next_main_n(&all, Some("hp"));
@@ -294,6 +318,16 @@ mod tests {
         // Back on: it's there again, so it plays again.
         assert_eq!(f.next_main_n(&off, Some("spk")), None);
         assert_eq!(f.next_main_n(&all, Some("spk")), Some(&phones));
+    }
+
+    #[test]
+    fn outputs_that_were_there_all_along_are_not_plugged_in() {
+        let speakers = dev("spk", "Speakers");
+        let phones = dev("hp", "Headphones");
+        let mut f = HeadphoneFollower::default();
+        f.next_main_n(std::slice::from_ref(&speakers), Some("spk"));
+        f.already_there(&["hp".to_string()]);
+        assert_eq!(f.next_main_n(&[speakers, phones], Some("spk")), None);
     }
 
     #[test]

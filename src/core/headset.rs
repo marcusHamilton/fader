@@ -114,38 +114,52 @@ pub fn usb_id_in(text: &str) -> Option<UsbId> {
     })
 }
 
-/// Follow headphones' view of the outputs: the ones that count as there
-/// (a known headset reading off doesn't), and how much each is headphones.
-/// Also tells the watch which models to ask about.
+/// Follow headphones' view of the outputs.
+#[derive(Debug, Default)]
+pub struct Following {
+    /// The outputs that count as there: a known headset reading off doesn't.
+    pub present: Vec<DeviceInfo>,
+    /// The outputs of known headsets.
+    pub headsets: Vec<String>,
+    /// Headsets back in `present` only because their dongle stopped
+    /// answering while they read off: there all along, not plugged in.
+    pub quiet: Vec<String>,
+}
+
+/// Sorts the outputs for Follow headphones, and tells the watch which
+/// models to ask about.
 pub fn for_following(
     watch: &mut HeadsetWatch,
     outputs: Vec<(DeviceInfo, Option<UsbId>)>,
-) -> (Vec<DeviceInfo>, Vec<String>) {
+) -> Following {
     let mut wanted: Vec<&'static str> = Vec::new();
-    let mut headsets = Vec::new();
-    let mut present = Vec::new();
+    let mut f = Following::default();
     for (device, usb) in outputs {
         if let Some(model) = model_of(&device.name, usb) {
             if !wanted.contains(&model.name) {
                 wanted.push(model.name);
             }
-            headsets.push(device.id.clone());
-            if watch.power(model.name) == Some(Power::Off) {
-                continue;
+            f.headsets.push(device.id.clone());
+            match watch.power(model.name) {
+                Some(Power::Off) => continue,
+                None if watch.went_quiet(model.name) => f.quiet.push(device.id.clone()),
+                _ => {}
             }
         }
-        present.push(device);
+        f.present.push(device);
     }
     watch.want(wanted);
-    (present, headsets)
+    f
 }
 
 /// How much an output is headphones: by its name, and a known headset
 /// always counts.
 pub fn phones_score(headsets: &[String], d: &DeviceInfo) -> u8 {
     let by_name = headphones_score(&d.name);
-    if headsets.contains(&d.id) {
-        by_name.max(2)
+    // Only a name that says nothing is lifted, so a chat output still
+    // loses to the game output.
+    if headsets.contains(&d.id) && by_name == 0 {
+        2
     } else {
         by_name
     }
@@ -217,6 +231,11 @@ struct Shared {
     /// their outputs is listed. Empty means the thread sleeps.
     wanted: Vec<&'static str>,
     power: HashMap<&'static str, Power>,
+    /// Models whose dongle stopped answering while the headset read off.
+    quiet: Vec<&'static str>,
+    /// Goes up each time `wanted` changes, so a read begun before that
+    /// isn't stored after it.
+    generation: u64,
     log: Vec<String>,
 }
 
@@ -246,24 +265,39 @@ impl HeadsetWatch {
             if s.wanted == models {
                 return;
             }
+            // A model dropped and wanted again starts from fresh reads.
             s.power.retain(|m, _| models.contains(m));
+            s.quiet.retain(|m| models.contains(m));
+            s.generation += 1;
             s.wanted = models;
+            if self.started || s.wanted.is_empty() {
+                drop(s);
+                wake.notify_all();
+                return;
+            }
         }
-        wake.notify_all();
-        if !self.started
-            && !lock
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .wanted
-                .is_empty()
+        let shared = Arc::clone(&self.shared);
+        let open = self.open;
+        match thread::Builder::new()
+            .name("headset".into())
+            .spawn(move || watch(shared, open))
         {
-            self.started = true;
-            let shared = Arc::clone(&self.shared);
-            let open = self.open;
-            let _ = thread::Builder::new()
-                .name("headset".into())
-                .spawn(move || watch(shared, open));
+            Ok(_) => self.started = true,
+            Err(e) => {
+                let mut s = lock.lock().unwrap_or_else(|e| e.into_inner());
+                s.log.push(format!(
+                    "Couldn't start asking headsets whether they're on: {e}"
+                ));
+                // Tried again at the next look.
+                s.wanted.clear();
+            }
         }
+    }
+
+    /// Whether the model's dongle stopped answering while it read off.
+    fn went_quiet(&self, model: &str) -> bool {
+        let s = self.shared.0.lock().unwrap_or_else(|e| e.into_inner());
+        s.quiet.contains(&model)
     }
 
     /// Whether the model's headset is on, once two reads agree.
@@ -292,17 +326,28 @@ struct Watched {
 fn watch(shared: Arc<(Mutex<Shared>, Condvar)>, open: Opener) {
     let (lock, wake) = &*shared;
     let mut watched: HashMap<&'static str, Watched> = HashMap::new();
+    let mut seen_generation = u64::MAX;
     loop {
-        let wanted = {
+        let (wanted, generation) = {
             let mut s = lock.lock().unwrap_or_else(|e| e.into_inner());
             while s.wanted.is_empty() {
                 // Nothing to watch: close the dongles and sleep until asked.
                 watched.clear();
                 s = wake.wait(s).unwrap_or_else(|e| e.into_inner());
             }
-            s.wanted.clone()
+            if s.generation != seen_generation {
+                seen_generation = s.generation;
+                let wanted = &s.wanted;
+                watched.retain(|m, _| wanted.contains(m));
+                // A model whose state `want` dropped reads from scratch.
+                for (m, w) in &mut watched {
+                    if !s.power.contains_key(m) {
+                        w.reading = Reading::default();
+                    }
+                }
+            }
+            (s.wanted.clone(), s.generation)
         };
-        watched.retain(|m, _| wanted.contains(m));
         let mut lines = Vec::new();
         let mut changes = Vec::new();
         for model in MODELS.iter().filter(|m| wanted.contains(&m.name)) {
@@ -319,11 +364,23 @@ fn watch(shared: Arc<(Mutex<Shared>, Condvar)>, open: Opener) {
         }
         {
             let mut s = lock.lock().unwrap_or_else(|e| e.into_inner());
-            for (name, change) in changes {
-                match change {
-                    Some(p) => s.power.insert(name, p),
-                    None => s.power.remove(name),
-                };
+            // Reads begun before `want` changed are left out; the next ones count.
+            if s.generation == generation {
+                for (name, change) in changes {
+                    let was_off = s.power.get(name) == Some(&Power::Off);
+                    s.quiet.retain(|m| *m != name);
+                    match change {
+                        Some(p) => {
+                            s.power.insert(name, p);
+                        }
+                        None => {
+                            s.power.remove(name);
+                            if was_off {
+                                s.quiet.push(name);
+                            }
+                        }
+                    }
+                }
             }
             s.log.extend(lines);
             // Sleeps between questions, waking early if what's wanted changes.
@@ -510,7 +567,9 @@ mod tests {
             ]
         };
         let mut watch = HeadsetWatch::new(none);
-        let (present, headsets) = for_following(&mut watch, outputs());
+        let Following {
+            present, headsets, ..
+        } = for_following(&mut watch, outputs());
         assert_eq!(
             (present.len(), headsets.clone()),
             (2, vec!["nova".to_string()])
@@ -524,11 +583,25 @@ mod tests {
             .unwrap()
             .power
             .insert("Arctis Nova 5", Power::Off);
-        let (present, _) = for_following(&mut watch, outputs());
-        assert_eq!(present.len(), 1, "off counts as unplugged");
+        let f = for_following(&mut watch, outputs());
+        assert_eq!(f.present.len(), 1, "off counts as unplugged");
+        // Its dongle went quiet while off: back, but not as plugged in.
+        {
+            let mut s = watch.shared.0.lock().unwrap();
+            s.power.clear();
+            s.quiet.push("Arctis Nova 5");
+        }
+        let f = for_following(&mut watch, outputs());
+        assert_eq!((f.present.len(), f.quiet), (2, vec!["nova".to_string()]));
+        // A chat output stays below the game output.
+        let chat = DeviceInfo {
+            id: "nova".into(),
+            name: "Headset Earphone (Arctis Nova 5 Chat)".into(),
+        };
+        assert_eq!(phones_score(&f.headsets, &chat), 1);
         // Without the headset listed, nothing is asked.
-        let (_, headsets) = for_following(&mut watch, vec![out("spk", "Speakers")]);
-        assert!(headsets.is_empty());
+        let f = for_following(&mut watch, vec![out("spk", "Speakers")]);
+        assert!(f.headsets.is_empty());
         assert!(watch.shared.0.lock().unwrap().wanted.is_empty());
     }
 
