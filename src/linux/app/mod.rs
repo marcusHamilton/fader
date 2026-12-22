@@ -38,6 +38,8 @@ mod actions;
 mod cli;
 mod desktop;
 mod outputs;
+mod poll;
+mod settings;
 mod ui;
 mod updates;
 use updates::update_source_for;
@@ -303,121 +305,6 @@ impl App {
         log("Fader stopped");
     }
 
-    /// Runs every 1.5 s: starting levels for newly opened apps, device
-    /// routes, update checks, and keeping dual output and the window current.
-    fn poll(&mut self) {
-        self.next_poll = Instant::now() + POLL;
-        let (updater, settings) = (&mut self.updater, &self.settings);
-        let next = updater.poll(|| update_source_for(settings));
-        self.update_next(next);
-        let list = self.streams();
-        let present: HashSet<u32> = list.iter().map(|s| s.index).collect();
-        self.set_start_levels(&list);
-        self.seen.retain(|i| present.contains(i));
-        self.front_exe(&list);
-        self.apply_routes(&list);
-        self.routed.retain(|i, _| present.contains(i));
-        self.stop_dual_if_unplugged();
-        self.follow_headphones();
-        self.poll_discord(false);
-        let busy = self
-            .win
-            .as_ref()
-            .is_some_and(|w| w.ctl.drag.is_some() || w.ctl.page != Page::Mixer);
-        if !busy {
-            self.refresh_window();
-        }
-    }
-
-    /// Keeps the Discord link as the settings ask and shows what it has to
-    /// say. The window redraws on the next poll, as for apps.
-    fn poll_discord(&mut self, again: bool) {
-        let config = &self.settings.config.discord;
-        self.discord
-            .sync(config, &self.settings.path, linux_update::fetch, again);
-        let news = self
-            .discord
-            .catch_up(&self.settings.config, &mut self.levels);
-        for line in news.log {
-            log(line);
-        }
-        for line in news.popups {
-            notify("Discord", &line);
-        }
-    }
-
-    /// Apps that just started join their group at its current level.
-    fn set_start_levels(&mut self, list: &[Stream]) {
-        let groups = &self.settings.config.groups;
-        let matcher = Matcher::new(groups);
-        for stream in list {
-            if !self.seen.insert(stream.index) {
-                continue;
-            }
-            let Some(start) = self.levels.start_for(groups, &matcher, &stream.info) else {
-                continue;
-            };
-            let _ = pulse::set_stream_level(stream.index, start.level);
-            let _ = pulse::set_stream_mute(stream.index, start.muted);
-            log(start.describe(&stream.info.exe));
-        }
-    }
-
-    /// Sends apps with a [[route]] to their device, once per stream.
-    fn apply_routes(&mut self, list: &[Stream]) {
-        if self.settings.config.routes.is_empty() {
-            return;
-        }
-        let devices = pulse::devices(&pulse::sinks());
-        for stream in list.iter().filter(|s| !s.info.system) {
-            let route = self
-                .settings
-                .config
-                .routes
-                .iter()
-                .find(|r| r.app == stream.info.exe);
-            let Some(device) = route.and_then(|r| pick_device(&devices, &r.device, None)) else {
-                continue;
-            };
-            if self.routed.get(&stream.index) == Some(&device.id) {
-                continue;
-            }
-            match pulse::move_stream(stream.index, &device.id) {
-                Ok(()) => {
-                    log(format!("{} now plays on {}", stream.info.exe, device.name));
-                    self.routed.insert(stream.index, device.id.clone());
-                }
-                // Tried again next poll; logged once per app and device.
-                Err(e) => {
-                    if self
-                        .route_failures
-                        .insert((stream.info.exe.clone(), device.id.clone()))
-                    {
-                        log(format!(
-                            "Couldn't send {} to {}: {e}",
-                            stream.info.exe, device.name
-                        ));
-                    }
-                }
-            }
-        }
-    }
-
-    /// The combined device goes if one of its outputs is unplugged.
-    fn stop_dual_if_unplugged(&mut self) {
-        let Some(dual) = &self.dual else {
-            return;
-        };
-        let sinks = pulse::sinks();
-        let plugged = |name: &str| sinks.iter().any(|s| s.name == name);
-        if plugged(&dual.to.name) && plugged(&dual.from.name) {
-            return;
-        }
-        log("An output for dual output went away; turning it off");
-        self.stop_dual();
-        notify("Dual output stopped", "One of its outputs was unplugged.");
-    }
-
     fn on_msg(&mut self, m: Msg, el: Option<&ActiveEventLoop>) {
         match m {
             Msg::Key(code, state, repeat) => self.on_key(code, state, repeat),
@@ -463,91 +350,6 @@ impl App {
                 Err(e) => format!("error: {e}"),
             },
             _ => format!("error: unknown command \"{verb}\""),
-        }
-    }
-
-    fn sync_startup(&self) {
-        if self.settings.config.start_at_login != util::startup_enabled() {
-            util::set_startup(self.settings.config.start_at_login);
-        }
-    }
-
-    fn reload(&mut self) {
-        let mirror_changed = match self.settings.reload() {
-            Ok(changed) => changed,
-            Err(e) => {
-                log(format!("Settings problem, keeping the old ones: {e}"));
-                notify(
-                    "Settings not reloaded",
-                    &e.lines().take(3).collect::<Vec<_>>().join("\n"),
-                );
-                return;
-            }
-        };
-        self.release_keys();
-        self.levels.clear();
-        self.routed.clear();
-        self.grab_keys();
-        if mirror_changed {
-            self.mirror_level = self.settings.config.mirror.volume;
-            self.stop_dual();
-            if self.settings.config.mirror.enabled {
-                self.start_dual(false);
-            }
-        }
-        self.sync_startup();
-        self.poll_discord(true);
-        self.poll();
-        self.refresh_window();
-        log("Settings reloaded");
-    }
-
-    /// Saves a change made in the window (core::settings guards the file)
-    /// and puts it to use. Returns false if it was refused; the window then
-    /// says why.
-    fn edit(&mut self, e: Edit) -> bool {
-        let deleting = matches!(e, Edit::Delete(_));
-        let added = matches!(e, Edit::AddGroup);
-        // The Discord link follows its switch at once, so off and on again
-        // quickly still tries again.
-        let discord = match e {
-            Edit::SetDiscord(on) => Some(on),
-            Edit::SetDiscordApp(_) => Some(true),
-            _ => None,
-        };
-        let saved = match self.settings.save_edit(e) {
-            Ok(s) => s,
-            Err(msg) => {
-                self.error(msg);
-                return false;
-            }
-        };
-        if deleting {
-            self.levels.clear();
-        }
-        let recording = self.win.as_ref().is_some_and(|w| w.ctl.recording.is_some());
-        self.release_keys();
-        if !recording {
-            self.grab_keys();
-        }
-        if let Some(w) = &mut self.win {
-            w.ctl.error = saved.notice;
-            if let (true, Some(c)) = (added, saved.shown) {
-                w.ctl.page = Page::Group(c);
-            }
-        }
-        self.sync_startup();
-        log("Settings saved from the window");
-        if let Some(again) = discord {
-            self.poll_discord(again);
-        }
-        true
-    }
-
-    fn error(&mut self, msg: String) {
-        match &mut self.win {
-            Some(w) => w.ctl.error = Some(msg),
-            None => log(msg),
         }
     }
 }
