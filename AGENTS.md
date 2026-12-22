@@ -15,20 +15,23 @@ belong here.
 
 ```
 src/core/        platform-free logic, all of it tested
-  config.rs      the settings file: parse and check fader.toml
-  edit.rs        changes made in the window, and writing the file back
+  config/        the settings file: its types, parse and check fader.toml
+  edit/          changes made in the window, and writing the file back
   hotkey.rs      key names, combos, Windows key codes, X11 keysyms
-  mixer.rs       which app belongs to which group; levels and steps
+  mixer.rs       which app belongs to which group; levels, steps, start levels
   drift.rs       the dual-output ring buffer and its clock correction
-  devices.rs     picking a device from a short name
+  devices.rs     picking a device by name; Follow headphones' choice of output
+  headset/       asking headset dongles whether they're on; Follow headphones
+  discord/       the Discord link: curve, readings, sign-in, worker, groups
   view/          the window: layout primitives, widgets, one file per page
-  controller.rs  what every click, drag, wheel and key does in the window
+  controller/    what every click, drag, wheel and key does; the text boxes
   screens.rs     turning settings plus what's playing into screens
-  update.rs      release manifest, version checks, download checks
+  update/        release manifest, version checks, download checks
   settings.rs    the settings file on disk: guarded saves, import, export
   cli.rs         the command-line commands both platforms share
-src/win/         Windows: WASAPI, RegisterHotKey, Direct2D drawing, tray, WinHTTP
-src/linux/       Linux: pactl, X11 grabs, winit + softbuffer window, curl
+src/win/         Windows: WASAPI, RegisterHotKey, Direct2D drawing, tray, WinHTTP, HID
+src/linux/       Linux: pactl, X11 grabs, winit + softbuffer window, curl, hidraw
+  app/           on both: the app's state, poll, settings, outputs, actions
 src/skia/        draws a core layout with tiny-skia (Linux and previews)
 tests/           garbled-input tests and the real command line
 installer/       NSIS script and icon
@@ -50,7 +53,7 @@ to core.
 
 | | Budget |
 | --- | --- |
-| Windows exe | under 1.5 MB release (MSVC build) |
+| Windows exe | under 2 MB release (MSVC build); speed comes before size, so it stays at opt-level 3 with LTO |
 | Linux binary | under 5 MB release |
 | Idle CPU | nothing between polls; the poll runs every 1.5 s and must stay cheap |
 | Background memory | under 10 MB on Linux; Windows similar |
