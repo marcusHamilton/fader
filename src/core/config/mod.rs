@@ -160,6 +160,14 @@ pub struct MirrorConfig {
     pub volume: u8,
 }
 
+impl MirrorConfig {
+    /// Whether dual output copies whatever the main output is ("default"),
+    /// rather than one named device, so it moves when the main output does.
+    pub fn follows_main(&self) -> bool {
+        self.from.trim().eq_ignore_ascii_case("default")
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Route {
     pub app: String,

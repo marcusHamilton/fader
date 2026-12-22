@@ -154,11 +154,27 @@ pub fn first_lines(s: &str) -> String {
 }
 
 pub fn write_whole(path: &Path, bytes: impl AsRef<[u8]>) -> std::io::Result<()> {
+    write_whole_with_mode(path, bytes, None)
+}
+
+/// Like write_whole, with the file's permissions on Linux: 0o600 for a
+/// file only you may read, 0o755 for a program.
+pub fn write_whole_with_mode(
+    path: &Path,
+    bytes: impl AsRef<[u8]>,
+    #[cfg_attr(not(unix), allow(unused_variables))] mode: Option<u32>,
+) -> std::io::Result<()> {
     use std::io::Write;
     let mut name = path.file_name().unwrap_or_default().to_os_string();
     name.push(".saving");
     let temp = path.with_file_name(name);
-    let mut file = std::fs::File::create(&temp)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).truncate(true).write(true);
+    #[cfg(unix)]
+    if let Some(mode) = mode {
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, mode);
+    }
+    let mut file = options.open(&temp)?;
     file.write_all(bytes.as_ref())?;
     file.sync_all()?;
     drop(file);
@@ -252,5 +268,17 @@ mod tests {
         let out = path.with_file_name("out.toml");
         s.export(&out).unwrap();
         assert_eq!(std::fs::read_to_string(out).unwrap(), DEFAULT_CONFIG);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_whole_write_can_set_the_file_s_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let path = temp("mode.bin");
+        write_whole_with_mode(&path, b"x", Some(0o600)).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        assert_eq!(std::fs::read(&path).unwrap(), b"x");
+        let _ = std::fs::remove_file(&path);
     }
 }

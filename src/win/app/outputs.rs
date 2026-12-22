@@ -3,6 +3,11 @@ use super::*;
 use crate::core::screens::OutputNames;
 
 impl App {
+    /// The output devices, and the id of the default one.
+    pub(super) fn devices_and_default(&self) -> (Vec<DeviceInfo>, Option<String>) {
+        (self.devices(), audio::default_output_id(&self.en))
+    }
+
     pub(super) fn devices(&self) -> Vec<DeviceInfo> {
         audio::outputs(&self.en)
             .map(|v| v.into_iter().map(|(i, _)| i).collect())
@@ -19,8 +24,7 @@ impl App {
     /// The main output and dual output's second device, as the window
     /// names them.
     pub(super) fn output_names(&self) -> OutputNames {
-        let devs = self.devices();
-        let default = audio::default_output_id(&self.en);
+        let (devs, default) = self.devices_and_default();
         let main = devs
             .iter()
             .find(|d| Some(&d.id) == default.as_ref())
@@ -137,8 +141,7 @@ impl App {
 
     /// The devices dual output copies from and to, as the settings name them.
     pub(super) fn mirror_ends(&self) -> Result<(DeviceInfo, DeviceInfo), MirrorProblem> {
-        let devs = self.devices();
-        let default = audio::default_output_id(&self.en);
+        let (devs, default) = self.devices_and_default();
         let cfg = &self.settings.config.mirror;
         let find = |wanted: &str| {
             pick_device(&devs, wanted, default.as_deref())
@@ -174,8 +177,7 @@ impl App {
     }
 
     pub(super) fn next_output(&mut self) -> Option<String> {
-        let devs = self.devices();
-        let default = audio::default_output_id(&self.en);
+        let (devs, default) = self.devices_and_default();
         let Some(next) =
             next_in_cycle(&devs, &self.settings.config.outputs, default.as_deref()).cloned()
         else {
@@ -207,14 +209,7 @@ impl App {
             self.edit(Edit::SetMirrorDevice(name));
         }
         // A copy of "the default device" has to follow it to the new one.
-        if self.mirror.is_some()
-            && self
-                .settings
-                .config
-                .mirror
-                .from
-                .eq_ignore_ascii_case("default")
-        {
+        if self.mirror.is_some() && self.settings.config.mirror.follows_main() {
             self.stop_mirror();
             self.start_mirror(false);
         }

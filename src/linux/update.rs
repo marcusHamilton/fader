@@ -4,7 +4,7 @@
 use crate::core::update::{self, Request, Response};
 use crate::linux::util;
 use std::io::Write;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -101,20 +101,9 @@ fn parse_write_out(text: &str) -> (u32, Option<String>) {
 /// working until it exits, because Linux keeps the old file open.
 pub fn install(bytes: &[u8]) -> Result<PathBuf, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let dir = exe.parent().ok_or("Can't tell where Fader is installed.")?;
-    let new = dir.join(".fader.new");
-    let write = || -> std::io::Result<()> {
-        let mut file = std::fs::File::create(&new)?;
-        file.write_all(bytes)?;
-        file.set_permissions(std::fs::Permissions::from_mode(0o755))?;
-        // On disk before it takes the old one's place, so a power cut can't
-        // leave an empty program behind.
-        file.sync_all()?;
-        drop(file);
-        std::fs::rename(&new, &exe)
-    };
-    write().map_err(|e| {
-        let _ = std::fs::remove_file(&new);
+    // Written beside it and on disk before it takes the old one's place,
+    // so a power cut can't leave an empty program behind.
+    crate::core::settings::write_whole_with_mode(&exe, bytes, Some(0o755)).map_err(|e| {
         format!(
             "Couldn't replace {} ({e}). Update it the way you installed it.",
             exe.display()

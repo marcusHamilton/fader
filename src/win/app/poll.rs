@@ -94,13 +94,7 @@ impl App {
             self.refresh_flyout();
             return;
         }
-        let follows_default = self
-            .settings
-            .config
-            .mirror
-            .from
-            .eq_ignore_ascii_case("default");
-        let moved = follows_default
+        let moved = self.settings.config.mirror.follows_main()
             && audio::default_output_id(&self.en).is_some_and(|d| d != mirror.from_id);
         if moved {
             log("The default output changed; dual output follows it");

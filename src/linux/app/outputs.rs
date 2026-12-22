@@ -165,10 +165,7 @@ impl App {
         let (sinks, default) = Self::sinks_and_default();
         let target = sinks.iter().find(|s| s.name == name)?.clone();
         // With dual output on, the real main output is the one it copies from.
-        let old_main = match &self.dual {
-            Some(d) => Some(d.from.name.clone()),
-            None => default.clone(),
-        };
+        let old_main = self.current_output(default.as_deref());
         let devs = pulse::devices(&sinks);
         let mirror = &self.settings.config.mirror;
         let swap = mirror_after_switch(
