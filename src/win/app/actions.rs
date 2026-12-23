@@ -144,7 +144,7 @@ impl App {
             self.discord.set(m, plan.level, plan.mute);
         }
         if let Some(group) = config.groups.get(c) {
-            self.levels.remember(group, c, plan.level, plan.mute);
+            self.levels.remember(group, plan.level, plan.mute);
         }
         let accent = config
             .groups

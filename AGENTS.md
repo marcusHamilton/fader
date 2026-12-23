@@ -20,7 +20,8 @@ src/core/        platform-free logic, all of it tested
   hotkey.rs      key names, combos, Windows key codes, X11 keysyms
   hotkey_fallback.rs  hotkey presses heard as keys, for games that turn
                  hotkeys off; each press counts once
-  mixer.rs       which app belongs to which group; levels, steps, start levels
+  mixer.rs       which app belongs to which group; level steps
+  levels.rs      each group's last level, kept through a restart in levels.toml
   drift.rs       the dual-output ring buffer and its clock correction
   devices.rs     picking a device by name; Follow headphones' choice of output
   headset/       asking headset dongles whether they're on; Follow headphones
@@ -105,6 +106,9 @@ Habits that keep it there:
 - Never write over a file the user changed by hand; keep one backup.
 - Secrets never go in `fader.toml` (exports would carry them). The update
   token lives in its own file.
+- State that changes as you use Fader, like each group's last level, goes in
+  its own file (`levels.toml`), never in `fader.toml`, and is written only once
+  it stops changing.
 
 ## Safety and privacy
 

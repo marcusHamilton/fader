@@ -195,9 +195,15 @@ impl Bus {
                 for m in self.early.drain(..) {
                     handle(m, &sender);
                 }
-                while let Ok(m) = read_message(&mut self.stream) {
-                    handle(m, &sender);
-                }
+                let gone = loop {
+                    match read_message(&mut self.stream) {
+                        Ok(m) => handle(m, &sender),
+                        Err(e) => break e,
+                    }
+                };
+                crate::linux::util::log(format!(
+                    "D-Bus: the session bus went away ({gone}), so the tray icon and desktop shortcuts stopped"
+                ));
             });
         if let Err(e) = started {
             crate::linux::util::log(format!("D-Bus: couldn't start its thread: {e}"));

@@ -54,6 +54,10 @@ enum Step {
 struct State {
     step: Step,
     wanted: Vec<Shortcut>,
+    /// The list the request under way asks for.
+    asking: Vec<Shortcut>,
+    /// A list you turned down: not asked about again until it changes.
+    declined: Option<Vec<Shortcut>>,
     /// Asked for while a step was under way: done once it ends.
     again: bool,
     token: u32,
@@ -74,25 +78,50 @@ impl Portal {
             state: Mutex::new(State {
                 step: Step::Idle,
                 wanted: Vec::new(),
+                asking: Vec::new(),
+                declined: None,
                 again: false,
                 token: 0,
             }),
         }
     }
 
-    /// Asks for these shortcuts, in place of any asked for before.
+    /// Asks for these shortcuts, in place of any asked for before. The same
+    /// list again changes nothing once it is set or you turned it down.
     pub fn bind(&self, sender: &Sender, shortcuts: Vec<Shortcut>) {
         let mut s = self.lock();
-        if s.wanted == shortcuts && matches!(s.step, Step::Bound { .. }) {
+        let settled =
+            matches!(s.step, Step::Bound { .. }) || s.declined.as_ref() == Some(&shortcuts);
+        if s.wanted == shortcuts && settled {
             return;
         }
         s.wanted = shortcuts;
+        Self::ask(self, &mut s, sender);
+    }
+
+    /// Reads a message from the bus. Returns what it means for Fader.
+    pub fn handle(&self, m: &Message, sender: &Sender) -> Option<PortalEvent> {
+        let mut s = self.lock();
+        if m.is_signal(SHORTCUTS, "Activated") {
+            return Self::pressed(&s, m);
+        }
+        if matches!(m.kind, Kind::Return | Kind::Error) {
+            return self.call_answered(&mut s, m, sender);
+        }
+        if m.is_signal(REQUEST, "Response") {
+            return self.responded(&mut s, m, sender);
+        }
+        None
+    }
+
+    /// Starts asking for the wanted list, or waits for the step under way.
+    fn ask(&self, s: &mut State, sender: &Sender) {
         match std::mem::replace(&mut s.step, Step::Idle) {
             Step::Bound { session } => {
                 let _ = sender.send(&close(&session));
-                self.create(&mut s, sender);
+                self.create(s, sender);
             }
-            Step::Idle => self.create(&mut s, sender),
+            Step::Idle => self.create(s, sender),
             busy => {
                 s.step = busy;
                 s.again = true;
@@ -100,108 +129,106 @@ impl Portal {
         }
     }
 
-    /// Reads a message from the bus. Returns what it means for Fader.
-    pub fn handle(&self, m: &Message, sender: &Sender) -> Option<PortalEvent> {
-        let mut s = self.lock();
-        if m.is_signal(SHORTCUTS, "Activated") {
-            let session = m.body.first().and_then(Value::as_str);
-            let ours = matches!(&s.step, Step::Bound { session: b } if Some(b.as_str()) == session);
-            return ours
-                .then(|| {
-                    m.body
-                        .get(1)
-                        .and_then(Value::as_str)
-                        .map(|id| PortalEvent::Pressed(id.into()))
-                })
-                .flatten();
-        }
-        // The answer to a call tells where its result will come, which an
-        // older portal may choose itself.
-        if matches!(m.kind, Kind::Return | Kind::Error) {
-            let (call, request) = match &mut s.step {
-                Step::Creating { call, request } | Step::Binding { call, request, .. } => {
-                    (*call, request)
-                }
-                _ => return None,
-            };
-            if m.reply_serial != Some(call) {
-                return None;
-            }
-            if m.kind == Kind::Error {
-                s.step = Step::Idle;
-                let why = m.body.first().and_then(Value::as_str).unwrap_or_default();
-                return Some(PortalEvent::Failed(format!("the portal said no ({why})")));
-            }
-            if let Some(path) = m.body.first().and_then(Value::as_str) {
-                *request = path.to_string();
-            }
+    /// A shortcut press, when it's in Fader's session.
+    fn pressed(s: &State, m: &Message) -> Option<PortalEvent> {
+        let session = m.body.first().and_then(Value::as_str)?;
+        let Step::Bound { session: ours } = &s.step else {
+            return None;
+        };
+        if ours != session {
             return None;
         }
-        if !m.is_signal(REQUEST, "Response") {
+        let id = m.body.get(1).and_then(Value::as_str)?;
+        Some(PortalEvent::Pressed(id.into()))
+    }
+
+    /// The answer to a call tells where its result will come, which an older
+    /// portal may choose itself, or that the portal refused it.
+    fn call_answered(&self, s: &mut State, m: &Message, sender: &Sender) -> Option<PortalEvent> {
+        let (Step::Creating { call, request } | Step::Binding { call, request, .. }) = &mut s.step
+        else {
+            return None;
+        };
+        if m.reply_serial != Some(*call) {
             return None;
         }
-        let request = match &s.step {
-            Step::Creating { request, .. } | Step::Binding { request, .. } => request.clone(),
-            _ => return None,
+        if m.kind == Kind::Error {
+            let why = m.body.first().and_then(Value::as_str).unwrap_or_default();
+            return self.failed(s, sender, format!("the portal said no ({why})"), false);
+        }
+        if let Some(path) = m.body.first().and_then(Value::as_str) {
+            *request = path.to_string();
+        }
+        None
+    }
+
+    /// The desktop's answer to the request under way.
+    fn responded(&self, s: &mut State, m: &Message, sender: &Sender) -> Option<PortalEvent> {
+        let (Step::Creating { request, .. } | Step::Binding { request, .. }) = &s.step else {
+            return None;
         };
         if m.path.as_deref() != Some(request.as_str()) {
             return None;
         }
-        let code = m.body.first().and_then(Value::as_u32).unwrap_or(2);
-        let results = m
-            .body
-            .get(1)
-            .cloned()
-            .unwrap_or(Value::Array("{sv}".into(), vec![]));
-        if code != 0 {
-            s.step = Step::Idle;
-            let why = if code == 1 {
-                "you turned Fader's shortcuts down"
-            } else {
-                "the desktop couldn't set them"
-            };
-            return Some(PortalEvent::Failed(why.into()));
+        let results = m.body.get(1).cloned().unwrap_or(Value::dict(vec![]));
+        match m.body.first().and_then(Value::as_u32).unwrap_or(2) {
+            0 => {}
+            1 => return self.failed(s, sender, "you turned Fader's shortcuts down".into(), true),
+            _ => return self.failed(s, sender, "the desktop couldn't set them".into(), false),
         }
         match s.step.clone() {
-            Step::Creating { .. } => {
-                let Some(session) = results.get("session_handle").and_then(Value::as_str) else {
-                    s.step = Step::Idle;
-                    return Some(PortalEvent::Failed("the portal gave no session".into()));
-                };
-                let session = session.to_string();
-                self.bind_in(&mut s, sender, session);
-                None
-            }
-            Step::Binding { session, .. } => {
-                let bound = results
-                    .get("shortcuts")
-                    .map(|list| {
-                        list.items()
-                            .iter()
-                            .filter_map(|item| {
-                                let id = item.items().first()?.as_str()?.to_string();
-                                let keys = item
-                                    .items()
-                                    .get(1)
-                                    .and_then(|d| d.get("trigger_description"))
-                                    .and_then(Value::as_str)
-                                    .unwrap_or_default()
-                                    .to_string();
-                                Some((id, keys))
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                s.step = Step::Bound { session };
-                if std::mem::take(&mut s.again) {
-                    let wanted = s.wanted.clone();
-                    drop(s);
-                    self.bind(sender, wanted);
-                }
-                Some(PortalEvent::Bound(bound))
-            }
+            Step::Creating { .. } => self.session_made(s, sender, &results),
+            Step::Binding { session, .. } => self.bound(s, sender, session, &results),
             _ => None,
         }
+    }
+
+    fn session_made(&self, s: &mut State, sender: &Sender, results: &Value) -> Option<PortalEvent> {
+        let Some(session) = results.get("session_handle").and_then(Value::as_str) else {
+            return self.failed(s, sender, "the portal gave no session".into(), false);
+        };
+        // Keys asked for while the session was made go in this first bind.
+        s.again = false;
+        self.bind_in(s, sender, session.to_string());
+        None
+    }
+
+    fn bound(
+        &self,
+        s: &mut State,
+        sender: &Sender,
+        session: String,
+        results: &Value,
+    ) -> Option<PortalEvent> {
+        let keys = results.get("shortcuts").map(bound_keys).unwrap_or_default();
+        s.step = Step::Bound { session };
+        s.declined = None;
+        if std::mem::take(&mut s.again) && s.wanted != s.asking {
+            self.ask(s, sender);
+        }
+        Some(PortalEvent::Bound(keys))
+    }
+
+    /// Ends the request under way. A newer list asked for meanwhile is asked
+    /// for now; the one you turned down isn't asked about again.
+    fn failed(
+        &self,
+        s: &mut State,
+        sender: &Sender,
+        why: String,
+        declined: bool,
+    ) -> Option<PortalEvent> {
+        if let Step::Binding { session, .. } = std::mem::replace(&mut s.step, Step::Idle) {
+            // The session made for the shortcuts is no use without them.
+            let _ = sender.send(&close(&session));
+        }
+        if declined {
+            s.declined = Some(s.asking.clone());
+        }
+        if std::mem::take(&mut s.again) && s.wanted != s.asking {
+            self.create(s, sender);
+        }
+        Some(PortalEvent::Failed(why))
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
@@ -218,6 +245,7 @@ impl Portal {
     }
 
     fn create(&self, s: &mut State, sender: &Sender) {
+        s.asking = s.wanted.clone();
         let token = Portal::next_token(s);
         let options = Value::dict(vec![
             ("handle_token", Value::str(token.clone())),
@@ -242,6 +270,7 @@ impl Portal {
     }
 
     fn bind_in(&self, s: &mut State, sender: &Sender, session: String) {
+        s.asking = s.wanted.clone();
         let token = Portal::next_token(s);
         let shortcuts = s
             .wanted
@@ -279,6 +308,23 @@ impl Portal {
     }
 }
 
+/// Each shortcut id the desktop set, with the keys it describes.
+fn bound_keys(list: &Value) -> Vec<(String, String)> {
+    list.items()
+        .iter()
+        .filter_map(|item| {
+            let id = item.items().first()?.as_str()?.to_string();
+            let keys = item
+                .items()
+                .get(1)
+                .and_then(|d| d.get("trigger_description"))
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            Some((id, keys.to_string()))
+        })
+        .collect()
+}
+
 fn close(session: &str) -> Message {
     let mut m = Message::call(
         PORTAL,
@@ -299,6 +345,9 @@ mod tests {
     /// A sender whose messages go into a socket the test reads.
     fn sender() -> (Sender, UnixStream) {
         let (a, b) = UnixStream::pair().expect("socket pair");
+        // A message that never comes fails the test instead of hanging it.
+        b.set_read_timeout(Some(std::time::Duration::from_secs(2)))
+            .expect("timeout");
         (Sender::for_tests(a), b)
     }
 
@@ -311,6 +360,12 @@ mod tests {
         bytes.resize(len, 0);
         from.read_exact(&mut bytes[16..]).expect("body");
         Message::decode(&bytes).expect("message")
+    }
+
+    fn nothing_sent(from: &mut UnixStream) -> bool {
+        use std::io::Read;
+        let mut byte = [0u8; 1];
+        from.read(&mut byte).is_err()
     }
 
     fn response(path: &str, code: u32, results: Value) -> Message {
@@ -419,6 +474,125 @@ mod tests {
         assert!(
             matches!(portal.handle(&no, &tx), Some(PortalEvent::Failed(why)) if why.contains("turned"))
         );
+    }
+
+    #[test]
+    fn newer_shortcuts_asked_for_during_a_no_are_still_sent() {
+        let (tx, mut rx) = sender();
+        let portal = Portal::new(":1.7");
+        portal.bind(&tx, f7());
+        let _ = sent(&mut rx);
+        // New keys come in while the desktop still asks about the old ones.
+        let mut newer = f7();
+        newer[0].trigger = Some("SHIFT+F7".into());
+        portal.bind(&tx, newer);
+        let no = response(
+            "/org/freedesktop/portal/desktop/request/1_7/fader1",
+            2,
+            Value::dict(vec![]),
+        );
+        assert!(matches!(
+            portal.handle(&no, &tx),
+            Some(PortalEvent::Failed(_))
+        ));
+        assert!(
+            sent(&mut rx).is_call(SHORTCUTS, "CreateSession"),
+            "the newer keys are asked for"
+        );
+    }
+
+    #[test]
+    fn a_no_isn_t_asked_again_for_the_same_keys() {
+        let (tx, mut rx) = sender();
+        let portal = Portal::new(":1.7");
+        portal.bind(&tx, f7());
+        let _ = sent(&mut rx);
+        let no = response(
+            "/org/freedesktop/portal/desktop/request/1_7/fader1",
+            1,
+            Value::dict(vec![]),
+        );
+        let _ = portal.handle(&no, &tx);
+        // Recording a key takes the hotkeys up again with the same list:
+        // nothing is asked.
+        portal.bind(&tx, f7());
+        rx.set_read_timeout(Some(std::time::Duration::from_millis(200)))
+            .expect("timeout");
+        assert!(
+            nothing_sent(&mut rx),
+            "the same keys were asked about again"
+        );
+        // Changed keys are asked about.
+        let mut changed = f7();
+        changed[0].trigger = Some("F9".into());
+        portal.bind(&tx, changed);
+        assert!(sent(&mut rx).is_call(SHORTCUTS, "CreateSession"));
+    }
+
+    #[test]
+    fn keys_the_desktop_couldn_t_set_are_tried_again() {
+        let (tx, mut rx) = sender();
+        let portal = Portal::new(":1.7");
+        portal.bind(&tx, f7());
+        let _ = sent(&mut rx);
+        let broke = response(
+            "/org/freedesktop/portal/desktop/request/1_7/fader1",
+            2,
+            Value::dict(vec![]),
+        );
+        let _ = portal.handle(&broke, &tx);
+        portal.bind(&tx, f7());
+        assert!(sent(&mut rx).is_call(SHORTCUTS, "CreateSession"));
+    }
+
+    #[test]
+    fn a_no_while_binding_closes_that_session() {
+        let (tx, mut rx) = sender();
+        let portal = Portal::new(":1.7");
+        portal.bind(&tx, f7());
+        let _ = sent(&mut rx);
+        let made = response(
+            "/org/freedesktop/portal/desktop/request/1_7/fader1",
+            0,
+            Value::dict(vec![("session_handle", Value::str("/s/1"))]),
+        );
+        let _ = portal.handle(&made, &tx);
+        let _ = sent(&mut rx);
+        let no = response(
+            "/org/freedesktop/portal/desktop/request/1_7/fader2",
+            1,
+            Value::dict(vec![]),
+        );
+        let _ = portal.handle(&no, &tx);
+        let close = sent(&mut rx);
+        assert_eq!(close.member.as_deref(), Some("Close"));
+        assert_eq!(close.path.as_deref(), Some("/s/1"));
+    }
+
+    #[test]
+    fn keys_changed_while_binding_are_bound_next() {
+        let (tx, mut rx) = sender();
+        let portal = Portal::new(":1.7");
+        portal.bind(&tx, f7());
+        let _ = sent(&mut rx);
+        let made = response(
+            "/org/freedesktop/portal/desktop/request/1_7/fader1",
+            0,
+            Value::dict(vec![("session_handle", Value::str("/s/1"))]),
+        );
+        let _ = portal.handle(&made, &tx);
+        let _ = sent(&mut rx);
+        let mut newer = f7();
+        newer[0].trigger = Some("F9".into());
+        portal.bind(&tx, newer);
+        let ok = response(
+            "/org/freedesktop/portal/desktop/request/1_7/fader2",
+            0,
+            Value::dict(vec![]),
+        );
+        assert_eq!(portal.handle(&ok, &tx), Some(PortalEvent::Bound(vec![])));
+        assert_eq!(sent(&mut rx).member.as_deref(), Some("Close"));
+        assert!(sent(&mut rx).is_call(SHORTCUTS, "CreateSession"));
     }
 
     #[test]

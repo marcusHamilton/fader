@@ -237,7 +237,7 @@ impl App {
         }
         let (label, level, mute) = (plan.label, plan.level, plan.mute);
         if let Some(group) = config.groups.get(c) {
-            self.levels.remember(group, c, level, mute);
+            self.levels.remember(group, level, mute);
         }
         (label, level_text(level, mute), Some(level))
     }

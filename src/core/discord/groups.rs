@@ -4,7 +4,8 @@
 use super::{Discord, Member};
 use crate::core::config::Config;
 use crate::core::controller::percent;
-use crate::core::mixer::{GroupLevels, Matcher};
+use crate::core::levels::GroupLevels;
+use crate::core::mixer::Matcher;
 
 /// What catching up with Discord came to, for the platform to show.
 #[derive(Debug, Default)]
@@ -58,7 +59,7 @@ fn adopt_discord_levels(config: &Config, levels: &mut GroupLevels, changed: &[Me
     for member in changed {
         // The group that names them, as for an app's starting level.
         if let Some(g) = m.named_group(&member.playing().info) {
-            levels.remember(&config.groups[g], g, member.level, member.muted);
+            levels.remember(&config.groups[g], member.level, member.muted);
             any = true;
         }
     }
@@ -79,7 +80,7 @@ fn discord_start_levels(
         .into_iter()
         .filter_map(|member| {
             let g = m.named_group(&member.playing().info)?;
-            let (level, muted) = levels.start_level(&config.groups[g], g)?;
+            let (level, muted) = levels.start_level(&config.groups[g])?;
             let same = (level - member.level).abs() < 0.005 && muted == member.muted;
             (!same).then_some((member, level, muted))
         })
@@ -124,7 +125,7 @@ mod tests {
             discord_start_levels(&c, &levels, vec![bot(1.0)]).is_empty(),
             "no level yet"
         );
-        levels.remember(&c.groups[0], 0, 0.3, false);
+        levels.remember(&c.groups[0], 0.3, false);
         let set = discord_start_levels(&c, &levels, vec![bot(1.0)]);
         assert_eq!(set.len(), 1);
         assert_eq!((set[0].1, set[0].2), (0.3, false));
@@ -154,8 +155,8 @@ mod tests {
         let mut levels = GroupLevels::default();
         let down = Action::Down(Target::Group(0));
         let plan = group_plan(&c, &levels, 0, down, &bot_at(0.65, false), None).unwrap();
-        levels.remember(&c.groups[0], 0, plan.level, plan.mute);
-        assert_eq!(levels.get(0), Some((0.6, false)));
+        levels.remember(&c.groups[0], plan.level, plan.mute);
+        assert_eq!(levels.get(&c.groups[0]), Some((0.6, false)));
         // Discord's slider moved the bot to 30% and muted it.
         let bot = Member {
             id: "2".into(),
@@ -170,8 +171,8 @@ mod tests {
             &mut levels,
             std::slice::from_ref(&bot)
         ));
-        assert_eq!(levels.get(0), Some((0.3, true)));
-        assert_eq!(levels.get(1), None, "other groups keep theirs");
+        assert_eq!(levels.get(&c.groups[0]), Some((0.3, true)));
+        assert_eq!(levels.get(&c.groups[1]), None, "other groups keep theirs");
         let up = Action::Up(Target::Group(0));
         let next = group_plan(&c, &levels, 0, up, &bot_at(0.30, true), None).unwrap();
         assert_eq!(

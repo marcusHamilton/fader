@@ -11,7 +11,8 @@ use crate::core::edit::{rule_label, Edit};
 use crate::core::headset::FollowHeadphones;
 use crate::core::hotkey::Hotkey;
 use crate::core::hotkey_fallback::HotkeyFallback;
-use crate::core::mixer::{GroupLevels, Matcher, MirrorLevel};
+use crate::core::levels::GroupLevels;
+use crate::core::mixer::{Matcher, MirrorLevel};
 use crate::core::screens::{self, apply_action, level_text, Playing};
 use crate::core::settings::{first_lines, SettingsFile};
 use crate::core::update;
@@ -43,7 +44,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CS_DBLCLKS, MSG, SW_SHOWNORMAL, WINDOW_EX_STYLE, WM_DESTROY, WM_HOTKEY, WM_INPUT,
     WM_LBUTTONDBLCLK, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_OVERLAPPED,
 };
-use windows::Win32::UI::WindowsAndMessaging::{WM_ACTIVATE, WM_CAPTURECHANGED, WM_CLOSE};
+use windows::Win32::UI::WindowsAndMessaging::{
+    WM_ACTIVATE, WM_CAPTURECHANGED, WM_CLOSE, WM_ENDSESSION,
+};
 
 mod actions;
 mod cli;
@@ -373,6 +376,11 @@ fn run_message_loop(hwnd: HWND) {
 impl App {
     fn new(hwnd: HWND, settings: SettingsFile, en: IMMDeviceEnumerator) -> App {
         let mirror_level = MirrorLevel::new(settings.config.mirror.volume);
+        let (levels, levels_problem) =
+            GroupLevels::open(&levels_path(&settings.path), &settings.config.groups);
+        if let Some(p) = levels_problem {
+            log(p);
+        }
         App {
             hwnd,
             settings,
@@ -380,7 +388,7 @@ impl App {
             names: NameCache::default(),
             follow: FollowHeadphones::new(crate::win::headset::open),
             seen: HashSet::new(),
-            levels: GroupLevels::default(),
+            levels,
             routing: None,
             routed: HashMap::new(),
             routing_failed: false,
@@ -448,6 +456,9 @@ impl App {
     }
 
     fn shut_down(mut self) {
+        if self.levels.unsaved() {
+            self.save_levels();
+        }
         self.unregister_hotkeys();
         self.flyout = None;
         if let Some(mirror) = self.mirror.take() {
@@ -514,6 +525,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             with_app(|a| a.open_flyout());
             LRESULT(0)
         }
+        // Windows is signing out or shutting down, and ends Fader without
+        // its message loop finishing: the levels are written now.
+        WM_ENDSESSION if wp.0 != 0 => {
+            with_app(|a| {
+                if a.levels.unsaved() {
+                    a.save_levels();
+                }
+            });
+            LRESULT(0)
+        }
         WM_DESTROY => {
             quit();
             LRESULT(0)
@@ -554,3 +575,18 @@ impl App {
 
 // ---------------------------------------------------------------------------
 // Command line, for checking setup from a terminal.
+
+/// The group levels file, beside the settings file in use.
+fn levels_path(settings: &std::path::Path) -> std::path::PathBuf {
+    settings.with_file_name(crate::core::levels::FILE_NAME)
+}
+
+impl App {
+    /// Writes the group levels down, saying once if that fails.
+    fn save_levels(&mut self) {
+        let path = levels_path(&self.settings.path);
+        if let Err(e) = self.levels.save(&path, &self.settings.config.groups) {
+            log(e);
+        }
+    }
+}

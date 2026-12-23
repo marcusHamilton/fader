@@ -11,7 +11,8 @@ use crate::core::discord::{Discord, Member};
 use crate::core::edit::{rule_label, Edit};
 use crate::core::headset::FollowHeadphones;
 use crate::core::hotkey::Hotkey;
-use crate::core::mixer::{is_shell_app, GroupLevels, Matcher, MirrorLevel};
+use crate::core::levels::GroupLevels;
+use crate::core::mixer::{is_shell_app, Matcher, MirrorLevel};
 use crate::core::screens::{self, apply_action, level_text, OutputNames, Playing};
 use crate::core::settings::{first_lines, SettingsFile};
 use crate::core::update;
@@ -83,6 +84,8 @@ enum Choice {
 struct App {
     settings: SettingsFile,
     levels: GroupLevels,
+    /// The first poll takes what's playing as it is, without start levels.
+    keep_playing_levels: bool,
     /// Follow headphones: picks the main output as headphones come and go.
     follow: FollowHeadphones,
     /// Routes that failed, logged once each.
@@ -152,7 +155,9 @@ pub fn run(args: Vec<String>) -> i32 {
             return 0;
         }
     }
-    let mut app = App::new(send);
+    // After an update or the move to the installed copy, apps already
+    // playing keep the levels they have.
+    let mut app = App::new(send, updated || installed);
     app.want_window = !background;
     if updated {
         notify("Fader updated", &update::version_text());
@@ -248,8 +253,10 @@ impl App {
 }
 
 impl App {
-    fn new(send: Post) -> App {
+    fn new(send: Post, keep_playing_levels: bool) -> App {
         let (settings, err) = SettingsFile::open(util::config_path());
+        let (levels, levels_problem) =
+            GroupLevels::open(&levels_path(&settings.path), &settings.config.groups);
         let x11 = X11::connect();
         let tell = send.clone();
         let session = Session::start(on_wayland(), move |e| tell(Msg::Desktop(e)));
@@ -270,7 +277,8 @@ impl App {
         let mut app = App {
             mirror_level: MirrorLevel::new(settings.config.mirror.volume),
             settings,
-            levels: GroupLevels::default(),
+            levels,
+            keep_playing_levels,
             follow: FollowHeadphones::new(crate::linux::headset::open),
             route_failures: HashSet::new(),
             seen: HashSet::new(),
@@ -300,6 +308,9 @@ impl App {
             env!("CARGO_PKG_VERSION"),
             app.settings.path.display()
         ));
+        if let Some(p) = levels_problem {
+            log(p);
+        }
         if let Some(e) = err {
             log(format!("Settings problem: {e}"));
             notify("Fader settings have a problem", &first_lines(&e));
@@ -320,6 +331,9 @@ impl App {
     }
 
     fn shutdown(&mut self) {
+        if self.levels.unsaved() {
+            self.save_levels();
+        }
         self.release_keys();
         self.stop_dual();
         pulse::stop_listening();
@@ -424,6 +438,21 @@ impl ApplicationHandler<Msg> for App {
             el.exit();
         } else {
             el.set_control_flow(ControlFlow::WaitUntil(self.next_poll));
+        }
+    }
+}
+
+/// The group levels file, beside the settings file in use.
+fn levels_path(settings: &std::path::Path) -> std::path::PathBuf {
+    settings.with_file_name(crate::core::levels::FILE_NAME)
+}
+
+impl App {
+    /// Writes the group levels down, saying once if that fails.
+    fn save_levels(&mut self) {
+        let path = levels_path(&self.settings.path);
+        if let Err(e) = self.levels.save(&path, &self.settings.config.groups) {
+            log(e);
         }
     }
 }

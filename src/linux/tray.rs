@@ -18,8 +18,18 @@ pub enum TrayEvent {
     Quit,
 }
 
-/// The menu's items: id, label (empty for a line between items).
-const ITEMS: [(i32, &str); 3] = [(1, "Open Fader"), (2, ""), (3, "Quit Fader")];
+/// The menu's items: id, label (empty for a line between items), and what
+/// a click on it asks for.
+const ITEMS: [(i32, &str, Option<TrayEvent>); 3] = [
+    (1, "Open Fader", Some(TrayEvent::Open)),
+    (2, "", None),
+    (3, "Quit Fader", Some(TrayEvent::Quit)),
+];
+
+/// What a click on the menu item with this id asks for.
+fn clicked(id: Option<i32>) -> Option<TrayEvent> {
+    ITEMS.iter().find(|item| Some(item.0) == id)?.2
+}
 
 /// The tray icon's looks.
 #[derive(Debug, Clone)]
@@ -56,81 +66,36 @@ impl Tray {
         }
         let interface = m.interface.as_deref().unwrap_or_default();
         let member = m.member.as_deref().unwrap_or_default();
-        let arg = |i: usize| m.body.get(i);
-        let reply = |body| Some((Message::reply(m, body), None));
-        match (path, interface, member) {
-            (_, PROPERTIES, "GetAll") => {
-                let props = if path == ITEM_PATH {
-                    self.item_properties()
-                } else {
-                    menu_properties()
-                };
-                reply(vec![Value::Array("{sv}".into(), entries(props))])
+        let answer = match (path, interface) {
+            (_, PROPERTIES) => self.property(m, path, member).map(|body| (body, None)),
+            (_, "org.freedesktop.DBus.Introspectable") if member == "Introspect" => {
+                Some((vec![Value::str(introspection(path))], None))
             }
-            (_, PROPERTIES, "Get") => {
-                let wanted = arg(1).and_then(Value::as_str).unwrap_or_default();
-                let props = if path == ITEM_PATH {
-                    self.item_properties()
-                } else {
-                    menu_properties()
-                };
-                match props.into_iter().find(|(k, _)| *k == wanted) {
-                    Some((_, v)) => reply(vec![Value::variant(v)]),
-                    None => Some((unknown(m), None)),
-                }
+            (ITEM_PATH, ITEM) => item_call(member),
+            (MENU_PATH, MENU) => menu_call(m, member),
+            _ => None,
+        };
+        match answer {
+            Some((body, event)) => Some((Message::reply(m, body), event)),
+            None if m.kind == crate::linux::dbus::Kind::Call => Some((unknown(m), None)),
+            None => None,
+        }
+    }
+
+    /// Get or GetAll on the icon's or the menu's properties.
+    fn property(&self, m: &Message, path: &str, member: &str) -> Option<Vec<Value>> {
+        let props = if path == ITEM_PATH {
+            self.item_properties()
+        } else {
+            menu_properties()
+        };
+        match member {
+            "GetAll" => Some(vec![Value::Array("{sv}".into(), entries(props))]),
+            "Get" => {
+                let wanted = m.body.get(1).and_then(Value::as_str)?;
+                let (_, v) = props.into_iter().find(|(k, _)| *k == wanted)?;
+                Some(vec![Value::variant(v)])
             }
-            (ITEM_PATH, ITEM, "Activate" | "SecondaryActivate") => {
-                Some((Message::reply(m, vec![]), Some(TrayEvent::Open)))
-            }
-            (ITEM_PATH, ITEM, "ContextMenu" | "Scroll") => reply(vec![]),
-            (MENU_PATH, MENU, "GetLayout") => reply(vec![Value::U32(1), layout()]),
-            (MENU_PATH, MENU, "GetGroupProperties") => {
-                let ids: Vec<i32> = arg(0)
-                    .map(|a| a.items().iter().filter_map(Value::as_i32).collect())
-                    .unwrap_or_default();
-                let items = ITEMS
-                    .iter()
-                    .filter(|(id, _)| ids.is_empty() || ids.contains(id))
-                    .map(|&(id, label)| Value::Struct(vec![Value::I32(id), item_props(label)]))
-                    .collect();
-                reply(vec![Value::Array("(ia{sv})".into(), items)])
-            }
-            (MENU_PATH, MENU, "Event") => {
-                let id = arg(0).and_then(Value::as_i32);
-                let clicked = arg(1).and_then(Value::as_str) == Some("clicked");
-                let event = match (id, clicked) {
-                    (Some(1), true) => Some(TrayEvent::Open),
-                    (Some(3), true) => Some(TrayEvent::Quit),
-                    _ => None,
-                };
-                Some((Message::reply(m, vec![]), event))
-            }
-            (MENU_PATH, MENU, "EventGroup") => {
-                let mut event = None;
-                for e in arg(0).map(Value::items).unwrap_or_default() {
-                    let f = e.items();
-                    if f.get(1).and_then(Value::as_str) == Some("clicked") {
-                        event = match f.first().and_then(Value::as_i32) {
-                            Some(1) => Some(TrayEvent::Open),
-                            Some(3) => Some(TrayEvent::Quit),
-                            _ => event,
-                        };
-                    }
-                }
-                Some((
-                    Message::reply(m, vec![Value::Array("i".into(), vec![])]),
-                    event,
-                ))
-            }
-            (MENU_PATH, MENU, "AboutToShow") => reply(vec![Value::Bool(false)]),
-            (MENU_PATH, MENU, "AboutToShowGroup") => reply(vec![
-                Value::Array("i".into(), vec![]),
-                Value::Array("i".into(), vec![]),
-            ]),
-            (_, "org.freedesktop.DBus.Introspectable", "Introspect") => {
-                reply(vec![Value::str(introspection(path))])
-            }
-            _ if m.kind == crate::linux::dbus::Kind::Call => Some((unknown(m), None)),
             _ => None,
         }
     }
@@ -166,6 +131,63 @@ impl Tray {
     }
 }
 
+/// What a call on the icon answers, and asks for: a click opens the window.
+fn item_call(member: &str) -> Option<(Vec<Value>, Option<TrayEvent>)> {
+    match member {
+        "Activate" | "SecondaryActivate" => Some((vec![], Some(TrayEvent::Open))),
+        "ContextMenu" | "Scroll" => Some((vec![], None)),
+        _ => None,
+    }
+}
+
+/// What a call on the menu answers: reading it, or a click on an item.
+fn menu_call(m: &Message, member: &str) -> Option<(Vec<Value>, Option<TrayEvent>)> {
+    let arg = |i: usize| m.body.get(i);
+    let event = match member {
+        "Event" => menu_click(arg(0), arg(1)),
+        // The last click in a group is the one that counts.
+        "EventGroup" => arg(0)
+            .map(Value::items)
+            .unwrap_or_default()
+            .iter()
+            .rev()
+            .find_map(|e| menu_click(e.items().first(), e.items().get(1))),
+        _ => None,
+    };
+    let body = match member {
+        "GetLayout" => vec![Value::U32(1), layout()],
+        "GetGroupProperties" => {
+            let ids: Vec<i32> = arg(0)
+                .map(|a| a.items().iter().filter_map(Value::as_i32).collect())
+                .unwrap_or_default();
+            let items = ITEMS
+                .iter()
+                .filter(|(id, ..)| ids.is_empty() || ids.contains(id))
+                .map(|&(id, label, _)| Value::Struct(vec![Value::I32(id), item_props(label)]))
+                .collect();
+            vec![Value::Array("(ia{sv})".into(), items)]
+        }
+        "Event" => vec![],
+        // No ids went unfound.
+        "EventGroup" => vec![Value::Array("i".into(), vec![])],
+        "AboutToShow" => vec![Value::Bool(false)],
+        "AboutToShowGroup" => vec![
+            Value::Array("i".into(), vec![]),
+            Value::Array("i".into(), vec![]),
+        ],
+        _ => return None,
+    };
+    Some((body, event))
+}
+
+/// What a menu event asks for: only clicks do anything.
+fn menu_click(id: Option<&Value>, kind: Option<&Value>) -> Option<TrayEvent> {
+    if kind.and_then(Value::as_str) != Some("clicked") {
+        return None;
+    }
+    clicked(id.and_then(Value::as_i32))
+}
+
 fn menu_properties() -> Vec<(&'static str, Value)> {
     vec![
         ("Version", Value::U32(3)),
@@ -197,7 +219,7 @@ fn item_props(label: &str) -> Value {
 fn layout() -> Value {
     let children = ITEMS
         .iter()
-        .map(|&(id, label)| {
+        .map(|&(id, label, _)| {
             Value::variant(Value::Struct(vec![
                 Value::I32(id),
                 item_props(label),

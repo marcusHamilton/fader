@@ -9,7 +9,8 @@ osd = true               # show a small level popup when a hotkey changes someth
 start_at_login = false   # start Fader in the background when you sign in
 
 # Groups of apps that share one level. Each hotkey press sets every app in the
-# group to the same level, and apps opened later join at that level too.
+# group to the same level, and apps opened later join at that level too, even
+# after a restart (Fader keeps it in levels.toml beside this file).
 # Apps go by their program name: "Discord.exe" on Windows (Task Manager >
 # Details), "discord" on Linux (`fader --apps` lists what's playing).
 #   "@other"    every app not named in another group
@@ -17,7 +18,8 @@ start_at_login = false   # start Fader in the background when you sign in
 #   "@focused"  the app in the front window, i.e. your game while you play it
 #   "discord:rythm"  someone in your Discord voice channel, such as a music
 #                    bot, by username (needs [discord], see SETUP.md)
-# "volume" is optional: apps in the group start at that level when they open.
+# "volume" is optional: apps in the group start at that level until you set
+# the group's level yourself. Changing it puts the group back on it.
 
 # Everything except Discord: games, browser, music and system sounds.
 [[group]]

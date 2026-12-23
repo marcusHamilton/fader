@@ -14,6 +14,7 @@ impl App {
     }
 
     pub(super) fn reload(&mut self) {
+        let before = self.settings.config.groups.clone();
         let mirror_changed = match self.settings.reload() {
             Ok(changed) => changed,
             Err(e) => {
@@ -25,7 +26,8 @@ impl App {
         };
         self.routing_failed = false;
         self.unregister_hotkeys();
-        self.levels.clear();
+        self.levels
+            .follow(&before, &self.settings.config.groups, None);
         self.register_hotkeys();
         if mirror_changed {
             self.mirror_level.percent = self.settings.config.mirror.volume;
@@ -49,7 +51,11 @@ impl App {
     /// and puts it to use. Returns false if it was refused; the window or a
     /// notification then says why.
     pub(super) fn edit(&mut self, e: Edit) -> bool {
-        let deleting = matches!(e, Edit::Delete(_));
+        let before = self.settings.config.groups.clone();
+        let renamed = match e {
+            Edit::Rename(g, _) => Some(g),
+            _ => None,
+        };
         let added = matches!(e, Edit::AddGroup);
         // The Discord link follows its switch at once, so off and on again
         // quickly still tries again.
@@ -65,9 +71,8 @@ impl App {
             }
         };
         self.unregister_hotkeys();
-        if deleting {
-            self.levels.clear();
-        }
+        self.levels
+            .follow(&before, &self.settings.config.groups, renamed);
         if let Some(f) = &mut self.flyout {
             f.ctl.error = saved.notice;
             if let (true, Some(c)) = (added, saved.shown) {

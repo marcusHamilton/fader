@@ -141,8 +141,16 @@ each press counts once. A game that runs as administrator keeps every key
 from apps that don't; if hotkeys still do nothing in one, the log says
 whether Fader runs as administrator (the line starting `Hotkeys:`).
 
-Apps that start later join their group at its current level. Turn on **Set
-this level when an app opens** in a group to give it a fixed starting level.
+Apps that start later join their group at the level you last set it to, by
+hotkey, slider or in Discord, muted or not. Fader keeps those levels through a
+restart, in `levels.toml` beside the settings file, so after you sign in again
+the apps already playing and any you open join at them.
+
+Turn on **Set this level when an app opens** in a group to give it a starting
+level for when you haven't set one yet. Changing that starting level puts the
+group back on it, in place of the last level you set. A group for the window
+in front isn't kept: each game keeps its own level. Renaming a group keeps its
+level, deleting one forgets it, and `levels.toml` is safe to delete.
 
 ## Dual output
 
@@ -311,7 +319,9 @@ use **Reload settings** (tray menu, Ctrl+Alt+R, or `fader reload` on Linux);
 the window won't save over hand edits it hasn't loaded.
 
 `fader --check` tells you if the file has a mistake, and `fader --apps` lists
-what's playing and which group each app is in.
+what's playing and which group each app is in. The last level of each group is
+kept apart, in `levels.toml`, so `fader.toml` only changes when you change a
+setting, and exports don't carry your levels.
 
 ## Moving your setup
 

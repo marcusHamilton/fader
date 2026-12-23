@@ -6,7 +6,8 @@ use crate::core::config::{Action, AppRule, Config};
 use crate::core::controller::Controller;
 use crate::core::discord::Member;
 use crate::core::edit::{rule_label, KeyKind};
-use crate::core::mixer::{fraction, step_level, GroupLevels, Matcher, SessionInfo};
+use crate::core::levels::GroupLevels;
+use crate::core::mixer::{fraction, step_level, Matcher, SessionInfo};
 use crate::core::view::{
     pretty_app, summarize_apps, DiscordView, GroupEditView, GroupSummary, MirrorView, MixerGroup,
     MixerView, Notice, SettingsView, Slot, UpdatesView,
@@ -47,10 +48,8 @@ pub fn group_level(
     playing: &[Playing],
     hits: &[usize],
 ) -> Option<(f32, bool)> {
-    let focused_rule = config.groups.get(c)?.apps.contains(&AppRule::Focused);
     levels
-        .get(c)
-        .filter(|_| !focused_rule)
+        .get(config.groups.get(c)?)
         .or_else(|| hits.first().map(|&i| (playing[i].level, playing[i].muted)))
 }
 
@@ -391,7 +390,7 @@ mod tests {
     fn remembered_level_wins() {
         let c = Config::parse(DEFAULT_CONFIG).unwrap();
         let mut levels = GroupLevels::default();
-        levels.remember(&c.groups[0], 0, 0.8, true);
+        levels.remember(&c.groups[0], 0.8, true);
         let playing = vec![p("chrome", 0.3)];
         let hits = group_hits(&c, 0, &playing, None);
         assert_eq!(

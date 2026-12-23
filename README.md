@@ -156,7 +156,7 @@ your levels simply stay where they were.
 | | |
 | --- | --- |
 | Language | Rust 2021. No async runtime, no GUI framework; 7 direct crates on Windows, 9 on Linux |
-| Size | ~1.6 MB `.exe`, ~630 KB installer, ~3.9 MB Linux binary |
+| Size | ~1.6 MB `.exe`, ~630 KB installer, ~4.1 MB Linux binary |
 | Memory | ~6 MB in the background on Linux; the window's memory is handed back when it closes |
 | CPU | Asleep between hotkeys, plus a light check every 1.5 s for newly started apps. On Linux it asks the sound server again only after the server reports a change, so idle use is about 0.3% of one core, window open or not |
 | Windows audio | WASAPI sessions for per-app levels, loopback capture for dual output, low-latency `IAudioClient3` where the driver allows |

@@ -340,21 +340,31 @@ impl Reader<'_> {
     }
 }
 
-/// Where the complete type starting at `at` in `sig` ends.
+/// Where the complete type starting at `at` in `sig` ends. Refuses types
+/// that can't be read: an empty struct, and a dictionary entry that isn't a
+/// plain key and one value.
 fn type_end(sig: &[u8], at: usize) -> Result<usize, WireError> {
+    let ends_early = || bad("signature ends early");
     match sig.get(at) {
-        None => Err(bad("signature ends early")),
+        None => Err(ends_early()),
         Some(b'a') => type_end(sig, at + 1),
         Some(&open @ (b'(' | b'{')) => {
             let close = if open == b'(' { b')' } else { b'}' };
             let mut i = at + 1;
+            let mut fields = 0;
             while sig.get(i) != Some(&close) {
-                if sig.get(i).is_none() {
-                    return Err(bad("signature ends early"));
+                let field = *sig.get(i).ok_or_else(ends_early)?;
+                if open == b'{' && fields == 0 && !b"ybnqiuxtdhsog".contains(&field) {
+                    return Err(bad("a dictionary key isn't a plain value"));
                 }
                 i = type_end(sig, i)?;
+                fields += 1;
             }
-            Ok(i + 1)
+            match (open, fields) {
+                (b'(', 0) => Err(bad("an empty struct")),
+                (b'{', n) if n != 2 => Err(bad("a dictionary entry isn't a key and a value")),
+                _ => Ok(i + 1),
+            }
         }
         Some(_) => Ok(at + 1),
     }
@@ -665,5 +675,27 @@ mod tests {
         assert!(Message::decode(&big_endian).is_err());
         assert!(type_end(b"a(su", 0).is_err());
         assert_eq!(type_end(b"a{sv}i", 0), Ok(5));
+    }
+
+    #[test]
+    fn signatures_that_can_t_be_read_are_refused() {
+        // An empty struct would read no bytes, so an array of them never ends.
+        assert!(type_end(b"a()", 0).is_err());
+        // A dictionary entry is a plain key and one value.
+        assert!(type_end(b"a{s}", 0).is_err());
+        assert!(type_end(b"a{sss}", 0).is_err());
+        assert!(type_end(b"a{vs}", 0).is_err());
+        assert!(type_end(b"a{(s)s}", 0).is_err());
+        assert_eq!(type_end(b"a{oa{sv}}", 0), Ok(9));
+        // A message whose body claims an array of empty structs.
+        let mut m = Message::signal("/p", "a.b", "C", vec![]);
+        m.body = vec![Value::Array("y".into(), vec![Value::Byte(0); 8])];
+        let mut bytes = m.encode(3);
+        let at = bytes
+            .windows(3)
+            .position(|w| w == b"\x02ay")
+            .expect("signature");
+        bytes[at + 1..at + 3].copy_from_slice(b"()");
+        assert!(Message::decode(&bytes).is_err());
     }
 }

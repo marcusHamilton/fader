@@ -10,6 +10,7 @@ impl App {
     }
 
     pub(super) fn reload(&mut self) {
+        let before = self.settings.config.groups.clone();
         let mirror_changed = match self.settings.reload() {
             Ok(changed) => changed,
             Err(e) => {
@@ -19,7 +20,8 @@ impl App {
             }
         };
         self.release_keys();
-        self.levels.clear();
+        self.levels
+            .follow(&before, &self.settings.config.groups, None);
         self.routed.clear();
         self.grab_keys();
         if mirror_changed {
@@ -40,7 +42,11 @@ impl App {
     /// and puts it to use. Returns false if it was refused; the window then
     /// says why.
     pub(super) fn edit(&mut self, e: Edit) -> bool {
-        let deleting = matches!(e, Edit::Delete(_));
+        let before = self.settings.config.groups.clone();
+        let renamed = match e {
+            Edit::Rename(g, _) => Some(g),
+            _ => None,
+        };
         let added = matches!(e, Edit::AddGroup);
         // The Discord link follows its switch at once, so off and on again
         // quickly still tries again.
@@ -52,9 +58,8 @@ impl App {
                 return false;
             }
         };
-        if deleting {
-            self.levels.clear();
-        }
+        self.levels
+            .follow(&before, &self.settings.config.groups, renamed);
         let recording = self.win.as_ref().is_some_and(|w| w.ctl.recording.is_some());
         self.release_keys();
         if !recording {

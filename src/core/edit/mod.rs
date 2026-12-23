@@ -169,6 +169,11 @@ pub fn action_description(actions: &[Action], groups: &[Group]) -> String {
     }
 }
 
+/// `s` as a TOML string, in double quotes.
+pub fn toml_string(s: &str) -> String {
+    q(s)
+}
+
 fn q(s: &str) -> String {
     let mut out = String::from("\"");
     for c in s.chars() {

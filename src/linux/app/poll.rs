@@ -21,6 +21,9 @@ impl App {
         self.stop_dual_if_unplugged();
         self.follow_headphones();
         self.poll_discord(false);
+        if self.levels.due(Instant::now()) {
+            self.save_levels();
+        }
         let busy = self
             .win
             .as_ref()
@@ -50,6 +53,10 @@ impl App {
 
     /// Apps that just started join their group at its current level.
     pub(super) fn set_start_levels(&mut self, list: &[Stream]) {
+        if std::mem::take(&mut self.keep_playing_levels) {
+            self.seen.extend(list.iter().map(|s| s.index));
+            return;
+        }
         let groups = &self.settings.config.groups;
         let matcher = Matcher::new(groups);
         for stream in list {

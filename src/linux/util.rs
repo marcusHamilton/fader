@@ -40,12 +40,17 @@ pub fn config_path() -> PathBuf {
 
 /// `~/.local/state/fader`, for the log and the command socket. Only you can
 /// open it, since the log names your apps and devices.
+/// Made once per run, since every log line asks for it.
 pub fn state_dir() -> PathBuf {
-    let d = xdg("XDG_STATE_HOME", ".local/state").join("fader");
-    let _ = fs::DirBuilder::new().recursive(true).mode(0o700).create(&d);
-    // Folders made by older versions were open to read; close them.
-    let _ = fs::set_permissions(&d, fs::Permissions::from_mode(0o700));
-    d
+    static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        let d = xdg("XDG_STATE_HOME", ".local/state").join("fader");
+        let _ = fs::DirBuilder::new().recursive(true).mode(0o700).create(&d);
+        // Folders made by older versions were open to read; close them.
+        let _ = fs::set_permissions(&d, fs::Permissions::from_mode(0o700));
+        d
+    })
+    .clone()
 }
 
 static LOG: Mutex<()> = Mutex::new(());
@@ -57,7 +62,7 @@ pub fn log(msg: impl AsRef<str>) {
         .map(|m| m.len() > 1_000_000)
         .unwrap_or(false)
     {
-        let _ = fs::rename(&path, state_dir().join("fader.old.log"));
+        let _ = fs::rename(&path, path.with_file_name("fader.old.log"));
     }
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)

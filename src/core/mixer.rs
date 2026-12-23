@@ -2,7 +2,7 @@
 //! level. Pure logic: the Windows side feeds it what's playing right now.
 
 use crate::core::config::{AppRule, Group};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 /// One app making (or able to make) sound, as Windows reports it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -151,53 +151,6 @@ impl<'a> Matcher<'a> {
                     .iter()
                     .position(|c| c.apps.contains(&AppRule::Other))
             })
-    }
-}
-
-/// The level each group was last set to by a hotkey, so that an app
-/// opened later joins its group at that level instead of its own.
-/// `@focused` groups aren't remembered: each game keeps its own level.
-#[derive(Debug, Default)]
-pub struct GroupLevels(HashMap<usize, (f32, bool)>);
-
-impl GroupLevels {
-    pub fn remember(&mut self, group: &Group, index: usize, level: f32, muted: bool) {
-        if !group.apps.contains(&AppRule::Focused) {
-            self.0.insert(index, (level, muted));
-        }
-    }
-
-    pub fn get(&self, index: usize) -> Option<(f32, bool)> {
-        self.0.get(&index).copied()
-    }
-
-    /// Where an app that just started joins: the first group that names it,
-    /// at that group's start level. None when it has no group or the group
-    /// has no level to give.
-    pub fn start_for<'g>(
-        &self,
-        groups: &'g [Group],
-        matcher: &Matcher,
-        app: &SessionInfo,
-    ) -> Option<StartLevel<'g>> {
-        let g = matcher.named_group(app)?;
-        let (level, muted) = self.start_level(&groups[g], g)?;
-        Some(StartLevel {
-            group: &groups[g].name,
-            level,
-            muted,
-        })
-    }
-
-    /// What a newly opened app in this group should start at, if anything:
-    /// the last hotkey level, else the group's `volume` setting.
-    pub fn start_level(&self, group: &Group, index: usize) -> Option<(f32, bool)> {
-        self.get(index)
-            .or(group.volume.map(|v| (fraction(v), false)))
-    }
-
-    pub fn clear(&mut self) {
-        self.0.clear();
     }
 }
 
@@ -462,34 +415,6 @@ mod tests {
     }
 
     #[test]
-    fn new_apps_join_at_the_group_level() {
-        let ch = groups();
-        let mut levels = GroupLevels::default();
-        assert_eq!(
-            levels.start_level(&ch[1], 1),
-            Some((0.6, false)),
-            "configured volume first"
-        );
-        assert_eq!(
-            levels.start_level(&ch[2], 2),
-            None,
-            "no setting, no hotkey yet: leave it alone"
-        );
-        levels.remember(&ch[1], 1, 0.35, false);
-        levels.remember(&ch[3], 3, 0.2, true);
-        assert_eq!(
-            levels.start_level(&ch[1], 1),
-            Some((0.35, false)),
-            "the hotkey level wins"
-        );
-        assert_eq!(levels.start_level(&ch[3], 3), Some((0.2, true)));
-        levels.remember(&ch[0], 0, 0.9, false);
-        assert_eq!(levels.get(0), None, "a focused game keeps its own level");
-        levels.clear();
-        assert_eq!(levels.get(1), None);
-    }
-
-    #[test]
     fn steps_snap_to_the_grid() {
         let p = |x: f32| (x * 100.0).round() as i32;
         assert_eq!(p(step_level(0.47, 5, true)), 50);
@@ -502,33 +427,5 @@ mod tests {
         assert_eq!(p(step_level(0.0, 5, false)), 0);
         assert_eq!(p(step_level(0.33, 10, true)), 40);
         assert_eq!(p(step_level(0.333, 1, true)), 34);
-    }
-
-    #[test]
-    fn an_app_that_starts_joins_its_group_at_its_level() {
-        let c = crate::core::config::Config::parse(
-            "[[group]]\nname = \"Game\"\napps = [\"game\"]\nvolume = 40\n",
-        )
-        .unwrap();
-        let m = Matcher::new(&c.groups);
-        let app = |exe: &str| SessionInfo {
-            pid: 1,
-            exe: exe.into(),
-            system: false,
-        };
-        let mut levels = GroupLevels::default();
-        let start = levels.start_for(&c.groups, &m, &app("game")).unwrap();
-        assert_eq!((start.group, start.level), ("Game", 0.4));
-        assert_eq!(
-            start.describe("game.exe"),
-            "game.exe started; joined Game at 40%"
-        );
-        levels.remember(&c.groups[0], 0, 0.25, true);
-        let start = levels.start_for(&c.groups, &m, &app("game")).unwrap();
-        assert_eq!(
-            start.describe("game.exe"),
-            "game.exe started; joined Game at 25% (muted)"
-        );
-        assert!(levels.start_for(&c.groups, &m, &app("other")).is_none());
     }
 }

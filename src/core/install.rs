@@ -48,7 +48,9 @@ impl Places {
 }
 
 /// A path as a desktop entry's Exec line takes it: in quotes, with \ " `
-/// and $ escaped and % written as %%.
+/// and $ escaped and % written as %%. The entry file then escapes each
+/// backslash once more, as every value in it does, so a backslash in the
+/// path itself takes four.
 pub fn exec_path(exe: &str) -> String {
     let mut quoted = String::from("\"");
     for c in exe.chars() {
@@ -62,7 +64,7 @@ pub fn exec_path(exe: &str) -> String {
         }
     }
     quoted.push('"');
-    quoted
+    quoted.replace('\\', "\\\\").replace('\n', "\\n")
 }
 
 const COMMENT: &str = "Per-app volume, hotkeys and dual output";
@@ -189,7 +191,8 @@ mod tests {
     #[test]
     fn entries_quote_the_path_and_name_the_icon() {
         let e = menu_entry("/home/me/My Apps/fa$der");
-        assert!(e.contains("Exec=\"/home/me/My Apps/fa\\$der\"\n"), "{e}");
+        assert!(e.contains("Exec=\"/home/me/My Apps/fa\\\\$der\"\n"), "{e}");
+        assert_eq!(exec_path("/a\\b"), "\"/a\\\\\\\\b\"");
         assert!(e.contains("Icon=fader\n"));
         assert!(e.contains("StartupWMClass=fader\n"));
         let a = autostart_entry("/home/me/100%/fader");

@@ -25,6 +25,9 @@ impl App {
         self.follow_headphones();
         self.check_defaults();
         self.poll_discord(false);
+        if self.levels.due(std::time::Instant::now()) {
+            self.save_levels();
+        }
     }
 
     /// Keeps the Discord link as the settings ask, shows what it has to

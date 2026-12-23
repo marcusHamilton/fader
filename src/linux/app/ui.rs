@@ -367,9 +367,9 @@ impl App {
                 self.discord.set(m, level, m.muted);
             }
         }
-        let muted = self.levels.get(g).is_some_and(|l| l.1);
         if let Some(group) = self.settings.config.groups.get(g) {
-            self.levels.remember(group, g, level, muted);
+            let muted = self.levels.get(group).is_some_and(|l| l.1);
+            self.levels.remember(group, level, muted);
         }
     }
 
@@ -411,8 +411,11 @@ impl App {
     /// Uses an exported file. Where updates come from and startup stay as
     /// they are (see core::settings).
     pub(super) fn import_from(&mut self, path: &str) -> Notice {
+        let before = self.settings.config.groups.clone();
         match self.settings.import_file(std::path::Path::new(path)) {
             Ok(text) => {
+                self.levels
+                    .follow(&before, &self.settings.config.groups, None);
                 log(format!("Imported settings from {path}"));
                 // Apply it like a reload: hotkeys, dual output, startup.
                 self.reload();
