@@ -162,7 +162,7 @@ your levels simply stay where they were.
 | Dual-output sync | Self-correcting ring buffer with Hermite resampling and a PI controller, about 25 ms behind the main device, and it only grows the gap after real dropouts |
 | Linux audio | `pactl` against PipeWire or PulseAudio, with timeouts so a stuck sound server never freezes the app |
 | Window | Direct2D + DirectWrite on Windows; winit + softbuffer + tiny-skia on Linux. One shared layout engine draws both, so the screens match |
-| Hotkeys | `RegisterHotKey` on Windows, X11 key grabs on Linux, a private Unix socket for `fader do` |
+| Hotkeys | `RegisterHotKey` on Windows, plus listening for those keys (Raw Input) in games that turn hotkeys off; X11 key grabs on Linux; a private Unix socket for `fader do` |
 | Updates | GitHub Releases and a `latest.json` manifest; HTTPS only, size and SHA-256 checked, swapped in one step. [What that does and doesn't protect against](SECURITY.md) |
 | Tests | 120+ tests: the shared core (over 90% of its lines covered), garbled-input fuzzing, the real command line, and smoke tests of both builds in CI |
 

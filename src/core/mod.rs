@@ -8,6 +8,7 @@ pub mod drift;
 pub mod edit;
 pub mod headset;
 pub mod hotkey;
+pub mod hotkey_fallback;
 pub mod mixer;
 pub mod screens;
 pub mod settings;

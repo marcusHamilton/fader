@@ -9,6 +9,14 @@ commands, so here is exactly what it trusts and why.
   Windows volume mixer or `pactl` does, and on Windows can set an app's output
   device and the default output for games, media and calls. It never reads or records audio, except that dual output on Windows
   copies what's playing to the second device in memory.
+- **Keyboard.** Fader registers its hotkeys with Windows, and also listens
+  to key presses (Windows' Raw Input, the way any app hears the keyboard)
+  so its hotkeys work in games that turn Windows' hotkeys off. It only
+  listens: every key still reaches the app in front, and Fader never opens,
+  reads or sends anything to a game. Each key press is checked against
+  your hotkeys and dropped at once unless it's one of their keys; no key is
+  logged, saved or sent anywhere. On Linux it uses X11 key grabs for the
+  hotkeys alone.
 - **Headsets.** With Follow headphones on, Fader asks the dongle of a headset
   it knows (the Arctis Nova 5) whether the headset is on. That one status
   question is all it sends: nothing that changes the headset's settings. It

@@ -10,6 +10,7 @@ use crate::core::discord::{Discord, Member};
 use crate::core::edit::{rule_label, Edit};
 use crate::core::headset::FollowHeadphones;
 use crate::core::hotkey::Hotkey;
+use crate::core::hotkey_fallback::HotkeyFallback;
 use crate::core::mixer::{GroupLevels, Matcher, MirrorLevel};
 use crate::core::screens::{self, apply_action, level_text, Playing};
 use crate::core::settings::{first_lines, SettingsFile};
@@ -39,14 +40,15 @@ use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, KillTimer, PostMessageW,
     PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetTimer, TranslateMessage,
-    CS_DBLCLKS, MSG, SW_SHOWNORMAL, WINDOW_EX_STYLE, WM_DESTROY, WM_HOTKEY, WM_LBUTTONDBLCLK,
-    WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_OVERLAPPED,
+    CS_DBLCLKS, MSG, SW_SHOWNORMAL, WINDOW_EX_STYLE, WM_DESTROY, WM_HOTKEY, WM_INPUT,
+    WM_LBUTTONDBLCLK, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_OVERLAPPED,
 };
 use windows::Win32::UI::WindowsAndMessaging::{WM_ACTIVATE, WM_CAPTURECHANGED, WM_CLOSE};
 
 mod actions;
 mod cli;
 mod instance;
+mod listen;
 mod menus;
 mod outputs;
 mod poll;
@@ -133,6 +135,10 @@ struct App {
     /// Dual output's level on the second device.
     mirror_level: MirrorLevel,
     hotkeys: Vec<i32>,
+    /// Hotkey presses heard as keys, for games that turn hotkeys off.
+    fallback: HotkeyFallback,
+    /// Apps already named in the log for keeping hotkeys from Fader.
+    fallback_logged: HashSet<String>,
     tray: Tray,
     osd: Option<Osd>,
     tip: String,
@@ -389,6 +395,8 @@ impl App {
             mirror_waiting: false,
             keep_playing_levels: false,
             hotkeys: Vec::new(),
+            fallback: HotkeyFallback::default(),
+            fallback_logged: HashSet::new(),
             tray: Tray::new(hwnd, ui::make_icon()),
             osd: Osd::new(),
             tip: String::new(),
@@ -410,6 +418,7 @@ impl App {
             self.settings.path.display()
         ));
         self.register_hotkeys();
+        self.start_listening();
         if config_err.is_none() {
             self.sync_startup();
         }
@@ -461,6 +470,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 a.update_tip();
             });
             LRESULT(0)
+        }
+        WM_TIMER if wp.0 == listen::FALLBACK_TIMER => {
+            with_app(|a| a.fallback_tick());
+            LRESULT(0)
+        }
+        WM_INPUT => {
+            if let Some((vk, down)) = listen::key_in(lp) {
+                try_with_app(|a| a.on_key(vk, down));
+            }
+            // SAFETY: passing the message on lets Windows free its input.
+            unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
         }
         WM_TIMER if wp.0 == FLYOUT_TIMER => {
             with_app(|a| a.flyout_tick());

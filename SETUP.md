@@ -110,6 +110,13 @@ one), click a key and press the new one. A bare key is taken from every app
 while Fader runs, so bare keys are limited to F keys, media keys, Pause and
 Scroll Lock; anything else needs Ctrl or Alt.
 
+Some games, such as League of Legends, stop Windows' hotkeys from reaching
+other apps while they're in front. Fader also listens for the keys of its
+hotkeys, so they work there too: the key press still reaches the game, and
+each press counts once. A game that runs as administrator keeps every key
+from apps that don't; if hotkeys still do nothing in one, the log says
+whether Fader runs as administrator (the line starting `Hotkeys:`).
+
 Apps that start later join their group at its current level. Turn on **Set
 this level when an app opens** in a group to give it a fixed starting level.
 

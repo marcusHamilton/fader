@@ -18,6 +18,8 @@ src/core/        platform-free logic, all of it tested
   config/        the settings file: its types, parse and check fader.toml
   edit/          changes made in the window, and writing the file back
   hotkey.rs      key names, combos, Windows key codes, X11 keysyms
+  hotkey_fallback.rs  hotkey presses heard as keys, for games that turn
+                 hotkeys off; each press counts once
   mixer.rs       which app belongs to which group; levels, steps, start levels
   drift.rs       the dual-output ring buffer and its clock correction
   devices.rs     picking a device by name; Follow headphones' choice of output

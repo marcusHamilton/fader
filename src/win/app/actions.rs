@@ -36,6 +36,7 @@ impl App {
     }
 
     pub(super) fn unregister_hotkeys(&mut self) {
+        self.fallback.clear();
         for id in self.hotkeys.drain(..) {
             // SAFETY: an id this window registered, on the same window.
             unsafe {
@@ -44,7 +45,14 @@ impl App {
         }
     }
 
+    /// Windows delivered hotkey `id`.
     pub(super) fn on_hotkey(&mut self, id: i32) {
+        self.fallback.hotkey(id, std::time::Instant::now());
+        self.run_hotkey(id);
+    }
+
+    /// Does what hotkey `id` is set to do.
+    pub(super) fn run_hotkey(&mut self, id: i32) {
         let Some(binding) = self
             .settings
             .config
