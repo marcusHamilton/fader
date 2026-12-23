@@ -27,7 +27,7 @@ cargo clippy --target x86_64-pc-windows-gnu --all-targets -- -D warnings
 Installer (needs NSIS's `makensis`):
 
 ```sh
-makensis -DVERSION=0.1.0 installer/fader.nsi
+makensis -DVERSION=1.0.0 installer/fader.nsi
 ```
 
 Screens as PNG, for checking a design change on any OS:
@@ -66,9 +66,18 @@ DISPLAY=:99 xdotool key F7          # a hotkey
 3. `cargo fmt`, clippy clean on Linux and Windows, `cargo test` green.
 4. Open a pull request with a before/after description and screenshots for
    anything you can see.
-5. CI runs the checks on Linux and a real Windows machine. Every merge to
-   `main` becomes a release that installed copies pick up, so `main` must
+5. CI runs the checks on Linux and a real Windows machine. `main` must
    always be shippable.
+
+## Releasing
+
+A release is a new version on `main`. In one change, raise `version` in
+`Cargo.toml` (fix: 1.0.0 to 1.0.1, new feature: 1.0.0 to 1.1.0, a change that
+breaks how people use Fader: 2.0.0) and add a `## <version>` section to
+`CHANGELOG.md`. Its first line is what Fader shows when it offers the update;
+the rest are the release notes. Once that's on `main` and CI is green, CI
+publishes the release tagged `v<version>`, and installed copies pick it up.
+Changes merged without a new version wait for the next one.
 
 ## Commit messages
 

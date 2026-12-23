@@ -1,6 +1,6 @@
 [package]
 name = "fader"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2021"
 description = "Lightweight per-app volume groups, hotkeys and dual output for Windows and Linux. A small Voicemeeter alternative with no driver."
 readme = "README.md"

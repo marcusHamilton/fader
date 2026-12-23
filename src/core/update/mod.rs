@@ -2,9 +2,14 @@
 //! download before it replaces Fader. The platform layers only fetch bytes
 //! and swap the program file.
 //!
-//! Every push to `main` builds a release with a `latest.json` manifest that
-//! lists each platform's file, its size and its SHA-256. Fader fetches the
-//! manifest over HTTPS, and only installs a file whose size and hash match.
+//! Each new version on `main` becomes a release with a `latest.json` manifest
+//! that lists each platform's file, its size and its SHA-256. Fader fetches
+//! the manifest over HTTPS, and only installs a file whose size and hash
+//! match.
+//!
+//! A release is newer when its version is higher. The manifest also carries
+//! the CI build number, which copies from before version numbers compare, so
+//! they keep updating too.
 
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -22,11 +27,34 @@ pub fn build_repo() -> Option<&'static str> {
     option_env!("FADER_REPO").filter(|r| !r.is_empty())
 }
 
-/// "Fader 0.1.0 (build 12)", or "(local build)" for one made by hand.
+/// This copy's version, from `Cargo.toml`.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// "Fader 1.0.0", or "Fader 1.0.0 (local build)" for one made by hand.
 pub fn version_text() -> String {
     match current_build() {
-        0 => format!("Fader {} (local build)", env!("CARGO_PKG_VERSION")),
-        b => format!("Fader {} (build {b})", env!("CARGO_PKG_VERSION")),
+        0 => format!("Fader {VERSION} (local build)"),
+        _ => format!("Fader {VERSION}"),
+    }
+}
+
+/// A version number: major.minor.patch. A fix raises the last number, a new
+/// feature the middle one, and a change that breaks something the first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Version(pub u32, pub u32, pub u32);
+
+impl Version {
+    /// "1.2.3", with an optional "v" in front. Anything else is None.
+    pub fn parse(text: &str) -> Option<Version> {
+        let text = text.trim();
+        let mut parts = text.strip_prefix('v').unwrap_or(text).split('.');
+        let mut next = || -> Option<u32> {
+            let p = parts.next()?;
+            let plain = !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit());
+            (plain && (p == "0" || !p.starts_with('0'))).then(|| p.parse().ok())?
+        };
+        let v = Version(next()?, next()?, next()?);
+        parts.next().is_none().then_some(v)
     }
 }
 
@@ -77,13 +105,22 @@ impl Manifest {
         self.assets.iter().find(|a| a.platform == PLATFORM)
     }
 
-    /// Newer than the running build. A local build (0) takes any release.
-    pub fn is_newer_than(&self, build: u64) -> bool {
-        self.build > build
+    /// Newer than the copy running `version`, built as `build`: a higher
+    /// version, or the same one built later. A local build (0) takes any
+    /// release.
+    pub fn is_newer_than(&self, version: &str, build: u64) -> bool {
+        if build == 0 {
+            return true;
+        }
+        match (Version::parse(&self.version), Version::parse(version)) {
+            (Some(theirs), Some(mine)) if theirs != mine => theirs > mine,
+            _ => self.build > build,
+        }
     }
 
+    /// The release as people see it: "1.2.0".
     pub fn label(&self) -> String {
-        format!("{} (build {})", self.version, self.build)
+        self.version.clone()
     }
 }
 
@@ -287,7 +324,12 @@ fn fetch_ok(fetch: Fetch, g: &Request, private: bool) -> Result<Vec<u8>, String>
 }
 
 /// Looks for a newer release. `None` means this build is the newest.
-pub fn check(fetch: Fetch, src: &Source, build: u64) -> Result<Option<Manifest>, String> {
+pub fn check(
+    fetch: Fetch,
+    src: &Source,
+    version: &str,
+    build: u64,
+) -> Result<Option<Manifest>, String> {
     let private = src.token.is_some();
     let release = fetch_ok(fetch, &src.latest_release(), private)?;
     let release = String::from_utf8_lossy(&release);
@@ -299,7 +341,7 @@ pub fn check(fetch: Fetch, src: &Source, build: u64) -> Result<Option<Manifest>,
         return Err(format!("The newest release has no file for {PLATFORM}."));
     }
     // Keep the release's file ids for the download.
-    Ok(m.is_newer_than(build).then(|| Manifest {
+    Ok(m.is_newer_than(version, build).then(|| Manifest {
         release_json: release.into_owned(),
         ..m
     }))

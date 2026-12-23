@@ -6,14 +6,14 @@
 ; old one upgrades in place. Settings live in %APPDATA%\Fader and are kept on
 ; upgrade; uninstalling keeps them unless you tick the box to remove them.
 ;
-; Build:  makensis -DVERSION=0.1.0 -DEXE=..\target\release\fader.exe installer\fader.nsi
+; Build:  makensis -DVERSION=1.0.0 -DEXE=..\target\release\fader.exe installer\fader.nsi
 
 Unicode true
 ManifestDPIAware true
 SetCompressor /SOLID lzma
 
 !ifndef VERSION
-  !define VERSION "0.1.0"
+  !define VERSION "1.0.0"
 !endif
 !ifndef EXE
   !define EXE "..\target\x86_64-pc-windows-gnu\release\fader.exe"

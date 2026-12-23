@@ -126,6 +126,26 @@ Habits that keep it there:
   messages. Test fixtures from a real machine get hostnames, user names and
   machine ids stripped.
 
+## Versions and releases
+
+- Every release has a version, `major.minor.patch`, set once in
+  `Cargo.toml`. A fix raises the last number, a new feature the middle one,
+  and a change that breaks how people use Fader (a settings file that needs
+  editing, a command that's gone) the first.
+- A release is made only when `main` gets a version that has no release yet:
+  CI tags it `v<version>`, titles it "Fader <version>", and puts the version in
+  the installer's and the Linux download's names. Pushes to `main` without a
+  new version are built and tested, not released, so no two releases share a
+  version. To release, raise the version and add its section to
+  `CHANGELOG.md` in the same change; CI fails when that section is missing.
+- The section's first line is what Fader shows when it offers the update, so
+  it says what's new in plain words. The rest becomes the release notes.
+- `fader.exe` and `fader` keep their names in every release: updates and the
+  README's download links fetch them by name.
+- `latest.json` keeps its `build` field. Copies from before version numbers
+  compare builds, not versions, and must keep finding new releases.
+- Never delete or re-tag a published release.
+
 ## Tests
 
 - Every behaviour change in core comes with a test. Name tests for what they

@@ -38,8 +38,8 @@ commands, so here is exactly what it trusts and why.
 
 ## How updates are checked
 
-Every push to `main` that passes CI becomes a GitHub release with a
-`latest.json` listing each file's size and SHA-256. Fader downloads over HTTPS
+Each new version on `main` that passes CI becomes a GitHub release, tagged
+`v<version>`, with a `latest.json` listing each file's size and SHA-256. Fader downloads over HTTPS
 only, refuses files over 64 MB, and installs a file only when its size and
 hash match the manifest. The new file replaces the old one in a single step,
 so a failed update leaves the working version in place.

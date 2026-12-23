@@ -117,7 +117,7 @@ has the full list.
 
 ## Get going
 
-1. Download the newest build from **[Releases](../../releases/latest)**:
+1. Download the newest release from **[Releases](../../releases/latest)**:
    `Fader-<version>-setup.exe` on Windows (installs just for you, no admin
    prompt) or `Fader-<version>-linux-x86_64.tar.gz` on Linux.
 2. Run it. The window opens; close it and Fader keeps running in the tray
@@ -127,6 +127,8 @@ has the full list.
 3. Press F7 and F8.
 
 Updates come from this repository's releases and need no account or token.
+Each release has a version number; [CHANGELOG.md](CHANGELOG.md) says what
+changed in each one.
 
 **[SETUP.md](SETUP.md)** walks through switching over from Voicemeeter, dual
 output, Linux and Wayland shortcuts, updates, and every setting.

@@ -16,7 +16,12 @@ impl App {
             update::Next::Nothing => return,
             update::Next::Check(src) => {
                 std::thread::spawn(move || {
-                    let r = update::check(&linux_update::fetch, &src, update::current_build());
+                    let r = update::check(
+                        &linux_update::fetch,
+                        &src,
+                        update::VERSION,
+                        update::current_build(),
+                    );
                     send(Msg::Checked(r));
                 });
             }

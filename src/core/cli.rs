@@ -153,7 +153,7 @@ pub fn check_update(fetch: Fetch, config_repo: &str, token: Option<String>) -> S
             ""
         }
     ));
-    match update::check(fetch, &src, update::current_build()) {
+    match update::check(fetch, &src, update::VERSION, update::current_build()) {
         Ok(None) => ok(out + &update::Status::UpToDate.text()),
         Ok(Some(m)) => ok(out + &format!("{} is available: {}", m.label(), m.notes)),
         Err(e) => fail(out + &e),

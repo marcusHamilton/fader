@@ -13,11 +13,70 @@ const MANIFEST: &str = r#"{"build": 14, "version": "0.1.0", "commit": "abc123",
 #[test]
 fn reads_a_manifest_and_picks_this_platform() {
     let m = Manifest::parse(MANIFEST).unwrap();
-    assert_eq!(m.label(), "0.1.0 (build 14)");
+    assert_eq!(m.label(), "0.1.0");
     assert_eq!(m.asset().unwrap().platform, PLATFORM);
-    assert!(m.is_newer_than(13));
-    assert!(!m.is_newer_than(14));
-    assert!(m.is_newer_than(0), "a local build takes any release");
+    assert!(m.is_newer_than("0.1.0", 13));
+    assert!(!m.is_newer_than("0.1.0", 14));
+    assert!(
+        m.is_newer_than("0.1.0", 0),
+        "a local build takes any release"
+    );
+}
+
+#[test]
+fn a_higher_version_is_newer_whatever_its_build() {
+    let m = |version: &str, build: u64| Manifest {
+        version: version.into(),
+        build,
+        ..Manifest::parse(MANIFEST).unwrap()
+    };
+    // From the build-numbered releases to the first numbered one.
+    assert!(m("1.0.0", 63).is_newer_than("0.1.0", 61));
+    assert!(m("1.0.1", 64).is_newer_than("1.0.0", 63));
+    assert!(
+        m("1.10.0", 90).is_newer_than("1.9.4", 80),
+        "numbers, not text"
+    );
+    assert!(
+        !m("1.0.0", 63).is_newer_than("1.0.1", 64),
+        "never back down"
+    );
+    assert!(
+        !m("1.0.0", 99).is_newer_than("1.1.0", 70),
+        "a re-run of an old release isn't newer"
+    );
+    assert!(!m("1.0.0", 63).is_newer_than("1.0.0", 63));
+    assert!(
+        m("1.0.0", 64).is_newer_than("1.0.0", 63),
+        "the same version built again"
+    );
+    assert!(
+        m("odd", 70).is_newer_than("1.0.0", 63),
+        "else builds decide"
+    );
+}
+
+#[test]
+fn versions_read_as_three_numbers() {
+    assert_eq!(Version::parse("1.2.3"), Some(Version(1, 2, 3)));
+    assert_eq!(Version::parse("v10.0.12"), Some(Version(10, 0, 12)));
+    assert!(Version(1, 10, 0) > Version(1, 9, 9));
+    for bad in [
+        "",
+        "1.2",
+        "1.2.3.4",
+        "1.02.3",
+        "1.x.3",
+        "-1.2.3",
+        "1.2.3-beta",
+        "1..3",
+    ] {
+        assert_eq!(Version::parse(bad), None, "{bad}");
+    }
+    assert!(
+        Version::parse(VERSION).is_some(),
+        "Cargo.toml has a plain version"
+    );
 }
 
 #[test]
@@ -85,10 +144,10 @@ fn checks_and_downloads_through_a_fetcher() {
         token: None,
     };
     assert!(
-        check(&fetch, &src, 14).unwrap().is_none(),
+        check(&fetch, &src, "0.1.0", 14).unwrap().is_none(),
         "same build: nothing to do"
     );
-    let m = check(&fetch, &src, 3).unwrap().expect("newer");
+    let m = check(&fetch, &src, "0.1.0", 3).unwrap().expect("newer");
     assert_eq!(download(&fetch, &src, &m).unwrap(), b"hello");
 
     let tampered = |g: &Request| -> Result<(u32, Vec<u8>), String> {
@@ -100,7 +159,9 @@ fn checks_and_downloads_through_a_fetcher() {
     };
     assert!(download(&tampered, &src, &m).is_err());
     let denied = |_: &Request| -> Result<(u32, Vec<u8>), String> { Ok((404, Vec::new())) };
-    assert!(check(&denied, &src, 0).unwrap_err().contains("token"));
+    assert!(check(&denied, &src, "0.1.0", 0)
+        .unwrap_err()
+        .contains("token"));
 }
 
 #[test]

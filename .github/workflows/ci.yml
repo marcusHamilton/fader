@@ -26,6 +26,13 @@ jobs:
         with:
           components: rustfmt, clippy
       - run: cargo fmt --check
+      - name: The version has release notes
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          echo "$version" | grep -Eq '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' ||
+            { echo "::error::Cargo.toml's version \"$version\" isn't three plain numbers"; exit 1; }
+          grep -q "^## $version\$" CHANGELOG.md ||
+            { echo "::error::CHANGELOG.md has no \"## $version\" section"; exit 1; }
       - run: cargo clippy --all-targets -- -D warnings
       - name: Docs build without warnings
         run: cargo doc --no-deps
@@ -134,8 +141,10 @@ jobs:
           name: fader-windows-x64
           path: dist/
 
-  # Every push to main that passes the checks becomes a release. Fader looks
-  # for the newest one, checks the file against latest.json and installs it.
+  # A new version in Cargo.toml, pushed to main with all checks green, becomes
+  # a release tagged v<version>. Other pushes to main are built and tested but
+  # not released, so no two releases share a version. Fader looks for the
+  # newest release, checks the file against latest.json and installs it.
   release:
     name: Release
     needs: [core-tests, windows, coverage, oldest-rust, dependencies]
@@ -149,53 +158,74 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           path: artifacts
+      - name: Is this version new?
+        id: new
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "TAG=v$version" >> "$GITHUB_ENV"
+          publish=true
+          if gh release view "v$version" --json targetCommitish --jq .targetCommitish > made-from 2>/dev/null; then
+            if [ "$(cat made-from)" = "$GITHUB_SHA" ]; then
+              echo "A re-run of v$version: its files are replaced."
+            else
+              echo "::notice::v$version is already out. Raise the version in Cargo.toml and add its notes to CHANGELOG.md to release this."
+              publish=false
+            fi
+          fi
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
       - name: Write latest.json
+        if: steps.new.outputs.publish == 'true'
         run: |
           set -euo pipefail
           mkdir release
           cp artifacts/fader-windows-x64/fader.exe release/fader.exe
           cp artifacts/fader-linux-x64/fader release/fader
           cp artifacts/fader-windows-x64/Fader-*-setup.exe release/
-          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           # Linux: a tarball keeps the program runnable once it's unpacked.
-          # The bare `fader` stays too, since that's what updates download.
+          # The bare `fader` and `fader.exe` keep their names: updates and
+          # the README's download links fetch them.
           chmod 755 release/fader
           mkdir -p linux/Fader
           cp release/fader linux/Fader/fader
           printf '%s\n' 'Double-click fader (or run ./fader), then click Install in its window' \
             'to add Fader to your app menu. From a terminal: ./fader --install' > linux/Fader/README.txt
-          tar -C linux -czf "release/Fader-$version-linux-x86_64.tar.gz" Fader
+          tar -C linux -czf "release/Fader-$VERSION-linux-x86_64.tar.gz" Fader
+          # This version's part of CHANGELOG.md: the release notes. Its first
+          # line is what Fader shows when it offers the update.
+          awk -v v="## $VERSION" '$0 == v {on = 1; next} /^## / {on = 0} on' CHANGELOG.md |
+            sed -e '/./,$!d' > notes.md
+          summary=$(sed -n '/./{p;q}' notes.md)
           entry() {
             jq -n --arg p "$1" --arg n "$2" --arg h "$(sha256sum "release/$2" | cut -d' ' -f1)" \
               --argjson s "$(stat -c %s "release/$2")" '{platform: $p, name: $n, size: $s, sha256: $h}'
           }
-          jq -n --argjson build "$FADER_BUILD" --arg version "$version" \
-            --arg commit "$GITHUB_SHA" --arg notes "$(git log -1 --format=%s)" \
+          # Copies from before version numbers compare `build`, so it stays.
+          jq -n --argjson build "$FADER_BUILD" --arg version "$VERSION" \
+            --arg commit "$GITHUB_SHA" --arg notes "$summary" \
             --argjson win "$(entry windows-x64 fader.exe)" --argjson linux "$(entry linux-x64 fader)" \
             '{build: $build, version: $version, commit: $commit, notes: $notes, assets: [$win, $linux]}' \
             > release/latest.json
-          cat release/latest.json
-          echo "VERSION=$version" >> "$GITHUB_ENV"
+          cat release/latest.json notes.md
       - name: Publish the release
+        if: steps.new.outputs.publish == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          tag="build-$FADER_BUILD"
-          # Only mark this build as latest if no newer build is already out,
-          # so re-running an old workflow never rolls installs back.
-          newest=$(gh release list --limit 100 --json tagName \
-            --jq '[.[].tagName | select(startswith("build-")) | ltrimstr("build-") | tonumber] | max // 0')
-          latest=true
-          if [ "$newest" -gt "$FADER_BUILD" ]; then latest=false; fi
-          if gh release view "$tag" > /dev/null 2>&1; then
-            # A re-run: replace the files instead of failing.
-            gh release upload "$tag" release/* --clobber
+          # Only the highest version is marked latest, so publishing a fix
+          # for an older version never rolls installs back.
+          highest=$( (gh release list --limit 200 --json tagName --jq '.[].tagName' |
+            grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true; echo "$TAG") | sed 's/^v//' | sort -V | tail -1)
+          latest=false
+          if [ "$highest" = "$VERSION" ]; then latest=true; fi
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" release/* --clobber
+            gh release edit "$TAG" --notes-file notes.md
           else
-            gh release create "$tag" release/* --target "$GITHUB_SHA" --latest="$latest" \
-              --title "Fader $VERSION (build $FADER_BUILD)" --notes "$(git log -1 --format=%s)"
+            gh release create "$TAG" release/* --target "$GITHUB_SHA" --latest="$latest" \
+              --title "Fader $VERSION" --notes-file notes.md
           fi
-          # Keep the newest 10 builds.
-          gh release list --limit 100 --json tagName,createdAt \
-            --jq 'sort_by(.createdAt) | reverse | .[10:][] | .tagName' |
-            xargs -r -n1 gh release delete --cleanup-tag -y

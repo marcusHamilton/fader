@@ -179,7 +179,7 @@ mod shots {
             start_at_login: true,
             startup_title: "Start with Windows".into(),
             popup: true,
-            version: "Fader 0.1.0 (build 12)".into(),
+            version: "Fader 1.0.0".into(),
             message: None,
             updates: UpdatesView {
                 auto: true,

@@ -38,6 +38,7 @@ impl App {
                 UpdateDone::Checked(update::check(
                     &win_update::fetch,
                     &src,
+                    update::VERSION,
                     update::current_build(),
                 ))
             }),
