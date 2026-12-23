@@ -60,10 +60,11 @@ Fader starts at login.
 
 ## The update token
 
-Only needed while the repository is private. It lives in its own file
+Only needed to update from a private fork; Fader's own repository is
+public. It lives in its own file
 (`update-token`, never in `fader.toml`, so exports don't carry it), is sent
 only to `api.github.com`, and should be a fine-grained token with
-**Contents: Read-only** on this one repository.
+**Contents: Read-only** on that one repository.
 
 ## Discord
 
@@ -81,6 +82,5 @@ token Discord gives back is sent only to `discord.com` and kept in
 ## Reporting a problem
 
 Please report security problems privately rather than in a public issue:
-through GitHub's **Report a vulnerability** button on the Security tab once
-the repository is public and private reporting is turned on, or by asking
-the owner directly until then.
+through GitHub's **Report a vulnerability** button on the Security tab, or,
+if that isn't there, by contacting the owner through their GitHub profile.

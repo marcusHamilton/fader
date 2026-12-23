@@ -332,8 +332,7 @@ and restarts. Your settings aren't touched.
 
 `fader --check-update` does the same check from a terminal without installing.
 
-**If the repository is private**, GitHub only hands out its releases with a
-token. Create a fine-grained personal access token at GitHub > Settings >
+**From a private fork**, GitHub only hands out its releases with a token. Create a fine-grained personal access token at GitHub > Settings >
 Developer settings, limited to this one repository with **Contents:
 Read-only**, and save it as a plain text file:
 

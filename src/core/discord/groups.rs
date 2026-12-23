@@ -142,7 +142,7 @@ mod tests {
         );
     }
 
-    /// Marcus's question: a change made in Discord used to be ignored after
+    /// A change made in Discord used to be ignored after
     /// a hotkey press, and the next press stepped from the old level. Now
     /// it becomes the group's level.
     #[test]

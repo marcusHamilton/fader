@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 description = "Lightweight per-app volume groups, hotkeys and dual output for Windows and Linux. A small Voicemeeter alternative with no driver."
 readme = "README.md"
+license = "MIT"
 repository = "https://github.com/marcusHamilton/fader"
 keywords = ["audio", "volume", "mixer", "hotkeys", "voicemeeter"]
 categories = ["multimedia::audio"]

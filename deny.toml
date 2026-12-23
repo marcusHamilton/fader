@@ -27,7 +27,7 @@ allow = [
     "Unlicense",
 ]
 confidence-threshold = 0.9
-# Fader itself has no licence yet and isn't published.
+# Fader itself is MIT and isn't published to crates.io.
 private = { ignore = true }
 
 [bans]

@@ -82,7 +82,7 @@ mod tests {
         )
     }
 
-    /// Marcus's case end to end: the Arctis Nova 5 was already playing when
+    /// End to end: the Arctis Nova 5 was already playing when
     /// Fader started, and switching it off goes back to the speakers once
     /// two answers from its dongle agree.
     #[test]

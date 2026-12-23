@@ -18,6 +18,7 @@
   <img src="https://img.shields.io/badge/platforms-Windows%20%7C%20Linux-0EA5E9" alt="Platforms: Windows and Linux">
   <img src="https://img.shields.io/badge/rust-1.88%2B-orange" alt="Rust 1.88 or newer">
   <img src="https://img.shields.io/badge/core%20coverage-90%25%2B-2DD4BF" alt="Core test coverage over 90%">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT license"></a>
 </p>
 
 <p align="center">
@@ -125,8 +126,7 @@ has the full list.
    add Fader to your app menu.
 3. Press F7 and F8.
 
-While this repository is private, updates need a read-only token:
-[SETUP.md](SETUP.md#updates) shows how.
+Updates come from this repository's releases and need no account or token.
 
 **[SETUP.md](SETUP.md)** walks through switching over from Voicemeeter, dual
 output, Linux and Wayland shortcuts, updates, and every setting.
@@ -193,3 +193,8 @@ Discord, and keeps that sign-in in a private file on your computer.
 Fader is small on purpose. **[CONTRIBUTING.md](CONTRIBUTING.md)** covers
 building, testing and sending changes; **[AGENTS.md](AGENTS.md)** holds the
 rules that keep it clean, fast and modern, for people and AI agents alike.
+
+## License
+
+MIT: use it, change it, share it or sell it, keeping the copyright notice.
+[LICENSE](LICENSE) has the full text.

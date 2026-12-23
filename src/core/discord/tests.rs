@@ -15,7 +15,7 @@ fn voice_channel_members_leave_you_out() {
     let channel = json!({
         "voice_states": [
             {"nick": "", "mute": false, "volume": 100,
-             "user": {"id": "1", "username": "marcus", "global_name": "Marcus"}},
+             "user": {"id": "1", "username": "alex", "global_name": "Alex"}},
             {"nick": "DJ", "mute": true, "volume": 50,
              "user": {"id": "2", "username": "Jockie Music", "bot": true}},
             {"mute": false, "volume": 180,
@@ -283,7 +283,7 @@ fn no_network_is_not_a_refused_sign_in() {
 
 #[test]
 fn levels_map_to_discord_volumes() {
-    // Marcus's readings of Discord's slider for volumes Fader sent.
+    // Discord's own slider, read for volumes Fader sent.
     for (sent, shown) in [(67.0, 87.0), (50.0, 78.0), (25.0, 61.0)] {
         assert_eq!((slider_from_volume(sent) * 100.0).round(), shown, "{sent}");
     }
