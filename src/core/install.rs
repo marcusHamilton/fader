@@ -163,6 +163,8 @@ pub fn pactl_install_command(os_release: &str) -> Option<&'static str> {
 mod tests {
     use super::*;
 
+    // Unix paths: on Windows "/data" has no drive, so it isn't absolute.
+    #[cfg(unix)]
     #[test]
     fn files_go_in_your_own_folders() {
         let p = Places::new(Path::new("/home/me"), None);
