@@ -208,6 +208,8 @@ impl App {
                 self.update_next(next);
                 true
             }
+            // Windows shows no banner: its installer puts Fader in the Start menu.
+            UiCmd::BannerAction => false,
             UiCmd::Export => {
                 self.export_dialog();
                 true

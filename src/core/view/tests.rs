@@ -23,6 +23,7 @@ fn view(mirror_on: bool) -> MixerView {
             level: 0.5,
             muted: false,
         },
+        banner: None,
     }
 }
 

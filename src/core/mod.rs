@@ -9,6 +9,7 @@ pub mod edit;
 pub mod headset;
 pub mod hotkey;
 pub mod hotkey_fallback;
+pub mod install;
 pub mod mixer;
 pub mod screens;
 pub mod settings;

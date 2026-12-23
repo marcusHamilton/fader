@@ -42,6 +42,8 @@ pub enum Hit {
     Pick(usize),
     UpdateAction,
     AutoUpdateSwitch,
+    /// The button on the main screen's banner.
+    BannerAction,
 }
 
 #[derive(Debug, Clone, Default)]

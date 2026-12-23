@@ -118,10 +118,11 @@ has the full list.
 
 1. Download the newest build from **[Releases](../../releases/latest)**:
    `Fader-<version>-setup.exe` on Windows (installs just for you, no admin
-   prompt) or the `fader` binary on Linux.
+   prompt) or `Fader-<version>-linux-x86_64.tar.gz` on Linux.
 2. Run it. The window opens; close it and Fader keeps running in the tray
    (on Windows 11, under **^** next to the clock). Double-click the icon to
-   open it again.
+   open it again. On Linux, click **Install** on the window's first card to
+   add Fader to your app menu.
 3. Press F7 and F8.
 
 While this repository is private, updates need a read-only token:
@@ -142,11 +143,11 @@ your levels simply stay where they were.
 | | Windows | Linux |
 | --- | --- | --- |
 | Per-app groups | ✅ | ✅ |
-| Hotkeys | ✅ anywhere | ✅ on X11; on Wayland, bind `fader do "..."` in your desktop's shortcuts |
+| Hotkeys | ✅ anywhere | ✅ on X11, and on Wayland through the desktop's shortcuts portal (KDE Plasma, GNOME 48+, Hyprland); elsewhere bind `fader do "..."` |
 | "Window in front" group | ✅ | ✅ on X11 |
 | Dual output | ✅ Fader keeps the second device in step | ✅ the sound server keeps them in step |
 | Split output | ✅ | ✅ |
-| Tray icon | ✅ | — run `fader` again to open the window |
+| Tray icon | ✅ | ✅ on KDE Plasma, and on GNOME with the AppIndicator extension |
 | Light and dark | ✅ follows Windows | ✅ follows GNOME, dark elsewhere |
 | Installer | ✅ per-user, no admin | single binary |
 
@@ -162,7 +163,7 @@ your levels simply stay where they were.
 | Dual-output sync | Self-correcting ring buffer with Hermite resampling and a PI controller, about 25 ms behind the main device, and it only grows the gap after real dropouts |
 | Linux audio | `pactl` against PipeWire or PulseAudio, with timeouts so a stuck sound server never freezes the app |
 | Window | Direct2D + DirectWrite on Windows; winit + softbuffer + tiny-skia on Linux. One shared layout engine draws both, so the screens match |
-| Hotkeys | `RegisterHotKey` on Windows, plus listening for those keys (Raw Input) in games that turn hotkeys off; X11 key grabs on Linux; a private Unix socket for `fader do` |
+| Hotkeys | `RegisterHotKey` on Windows, plus listening for those keys (Raw Input) in games that turn hotkeys off; X11 key grabs or the GlobalShortcuts portal on Linux; a private Unix socket for `fader do` |
 | Updates | GitHub Releases and a `latest.json` manifest; HTTPS only, size and SHA-256 checked, swapped in one step. [What that does and doesn't protect against](SECURITY.md) |
 | Tests | 120+ tests: the shared core (over 90% of its lines covered), garbled-input fuzzing, the real command line, and smoke tests of both builds in CI |
 

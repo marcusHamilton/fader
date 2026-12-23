@@ -16,20 +16,7 @@ pub(super) fn give_back_memory() {
     }
 }
 
-/// Runs a program and forgets it (a thread waits so it doesn't linger).
-pub(super) fn spawn_quiet(program: &str, args: &[&str]) {
-    let child = std::process::Command::new(program)
-        .args(args)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn();
-    if let Ok(mut c) = child {
-        std::thread::spawn(move || {
-            let _ = c.wait();
-        });
-    }
-}
+pub(super) use crate::linux::util::spawn_quiet;
 
 /// A desktop notification that replaces the previous one, so holding a
 /// hotkey shows one popup that updates.

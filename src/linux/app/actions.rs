@@ -1,5 +1,10 @@
 //! Hotkeys and what each action does to the apps that are playing.
 use super::*;
+use crate::core::config::Config;
+use crate::core::edit::action_description;
+use crate::core::hotkey::portal_trigger;
+use crate::linux::shortcuts::{PortalEvent, Shortcut};
+use crate::linux::tray::TrayEvent;
 
 impl App {
     pub(super) fn grab_keys(&mut self) {
@@ -10,6 +15,12 @@ impl App {
             .iter()
             .map(|b| b.hotkey)
             .collect();
+        if let Some(session) = self.session.as_ref().filter(|s| s.has_portal()) {
+            session.bind(portal_shortcuts(&self.settings.config));
+            self.shortcuts_paused = false;
+            self.grabbed = true;
+            return;
+        }
         if let Some(x) = &mut self.x11 {
             let taken = x.grab(&self.keys);
             for h in &taken {
@@ -22,6 +33,9 @@ impl App {
     }
 
     pub(super) fn release_keys(&mut self) {
+        // The portal's shortcuts stay with the desktop; presses are ignored
+        // until they're taken up again.
+        self.shortcuts_paused = true;
         if let Some(x) = &mut self.x11 {
             x.ungrab_all();
         }
@@ -46,6 +60,44 @@ impl App {
                 .collect();
             if !actions.is_empty() {
                 self.run_actions(&actions);
+            }
+        }
+    }
+
+    /// A tray click or a desktop shortcut.
+    pub(super) fn on_desktop(&mut self, e: DesktopEvent, el: Option<&ActiveEventLoop>) {
+        match e {
+            DesktopEvent::Tray(TrayEvent::Open) => {
+                if let Some(el) = el {
+                    self.open_window(el);
+                }
+            }
+            DesktopEvent::Tray(TrayEvent::Quit) => self.quit = true,
+            DesktopEvent::Shortcut(PortalEvent::Pressed(id)) => {
+                let binding = id
+                    .strip_prefix("binding-")
+                    .and_then(|n| n.parse::<usize>().ok())
+                    .and_then(|i| self.settings.config.bindings.get(i));
+                if let (Some(b), false) = (binding, self.shortcuts_paused) {
+                    let actions = b.actions.clone();
+                    self.run_actions(&actions);
+                }
+            }
+            DesktopEvent::Shortcut(PortalEvent::Bound(keys)) => {
+                let set: Vec<String> = keys
+                    .iter()
+                    .map(|(id, k)| {
+                        format!("{id} = {}", if k.is_empty() { "no keys yet" } else { k })
+                    })
+                    .collect();
+                log(format!("Shortcuts: the desktop set {}", set.join(", ")));
+            }
+            DesktopEvent::Shortcut(PortalEvent::Failed(why)) => {
+                log(format!("Shortcuts: {why}"));
+                notify(
+                    "Fader's hotkeys aren't set",
+                    &format!("{why}. You can set keys in your desktop's shortcut settings, running fader do \"...\"."),
+                );
             }
         }
     }
@@ -217,4 +269,19 @@ impl App {
             let _ = pulse::set_sink_mute(&d.to.name, self.mirror_level.muted);
         }
     }
+}
+
+/// The hotkeys as the desktop's shortcuts portal is told them, each with
+/// what it does, so they read well in the desktop's shortcut settings.
+fn portal_shortcuts(config: &Config) -> Vec<Shortcut> {
+    config
+        .bindings
+        .iter()
+        .enumerate()
+        .map(|(i, b)| Shortcut {
+            id: format!("binding-{i}"),
+            description: action_description(&b.actions, &config.groups),
+            trigger: portal_trigger(&b.hotkey),
+        })
+        .collect()
 }

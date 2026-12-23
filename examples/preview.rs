@@ -58,6 +58,19 @@ mod shots {
                 ui: Interaction::default(),
             },
             Shot {
+                name: "mixer-install",
+                screen: with_banner(fader::core::install::install_banner()),
+                ui: hovering(Hit::BannerAction),
+            },
+            Shot {
+                name: "mixer-no-pactl",
+                screen: with_banner(
+                    fader::core::install::SoundProblem::NoPactl
+                        .banner("ID=cachyos\nID_LIKE=arch\n"),
+                ),
+                ui: Interaction::default(),
+            },
+            Shot {
                 name: "groups",
                 screen: groups(),
                 ui: hovering(Hit::OpenGroup(1)),
@@ -110,7 +123,18 @@ mod shots {
                 level: 0.8,
                 muted: false,
             },
+            banner: None,
         })
+    }
+
+    fn with_banner(banner: Banner) -> Screen {
+        match mixer(false) {
+            Screen::Mixer(mut view) => {
+                view.banner = Some(banner);
+                Screen::Mixer(view)
+            }
+            other => other,
+        }
     }
 
     fn groups() -> Screen {

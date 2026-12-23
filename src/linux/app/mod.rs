@@ -18,6 +18,7 @@ use crate::core::update;
 use crate::core::view::{pretty_app, MirrorView, Notice, PickItem, PickerView, Screen, Slot};
 use crate::linux::ipc::{self, Request};
 use crate::linux::pulse::{self, Sink, Stream};
+use crate::linux::session::{on_wayland, DesktopEvent, Session};
 use crate::linux::update as linux_update;
 use crate::linux::util::{self, log};
 use crate::linux::window::{desktop_theme, UiWindow};
@@ -59,6 +60,8 @@ pub enum Msg {
     Checked(Result<Option<update::Manifest>, String>),
     /// An update was downloaded, checked and put in place (or not).
     Installed(Result<PathBuf, String>),
+    /// A tray click, or a desktop shortcut.
+    Desktop(DesktopEvent),
 }
 
 type Post = Arc<dyn Fn(Msg) + Send + Sync>;
@@ -109,17 +112,25 @@ struct App {
     next_poll: Instant,
     updater: update::Updater,
     want_window: bool,
+    /// The tray icon and desktop shortcuts, through the session bus.
+    session: Option<Session>,
+    /// Hotkeys heard through the portal are set aside while a key is recorded.
+    shortcuts_paused: bool,
+    /// Whether the window offers to put Fader in the app menu.
+    offer_install: bool,
     quit: bool,
 }
 
 pub fn run(args: Vec<String>) -> i32 {
-    if args.iter().any(|a| a != "--background" && a != "--updated") {
+    let started_by = ["--background", "--updated", "--installed"];
+    if args.iter().any(|a| !started_by.contains(&a.as_str())) {
         return cli(&args);
     }
     let background = args.iter().any(|a| a == "--background");
     let updated = args.iter().any(|a| a == "--updated");
+    let installed = args.iter().any(|a| a == "--installed");
     let sock = util::socket_path();
-    if updated {
+    if updated || installed {
         wait_for_old_copy(&sock);
     }
     if ipc::send(&sock, "ping").is_ok() {
@@ -145,6 +156,12 @@ pub fn run(args: Vec<String>) -> i32 {
     app.want_window = !background;
     if updated {
         notify("Fader updated", &update::version_text());
+    }
+    if installed {
+        notify(
+            "Fader is in your app menu",
+            "Open it from there from now on. The copy you downloaded can go.",
+        );
     }
     let code = match (event_loop, headless) {
         (Ok(event_loop), _) => {
@@ -234,11 +251,21 @@ impl App {
     fn new(send: Post) -> App {
         let (settings, err) = SettingsFile::open(util::config_path());
         let x11 = X11::connect();
-        if let Some(x) = &x11 {
-            let s = send.clone();
-            x.listen(move |code, state, repeat| s(Msg::Key(code, state, repeat)));
-        } else {
-            log("Not on X11, so hotkeys come from desktop shortcuts running: fader do \"...\"");
+        let tell = send.clone();
+        let session = Session::start(on_wayland(), move |e| tell(Msg::Desktop(e)));
+        let portal = session.as_ref().is_some_and(Session::has_portal);
+        match &x11 {
+            // On Wayland the desktop's shortcuts portal hears every key;
+            // X11 grabs would only hear keys pressed in other X11 apps.
+            Some(_) if portal => {}
+            Some(x) => {
+                let s = send.clone();
+                x.listen(move |code, state, repeat| s(Msg::Key(code, state, repeat)));
+            }
+            None if portal => {}
+            None => log(
+                "Not on X11 and no shortcuts portal, so hotkeys come from desktop shortcuts running: fader do \"...\"",
+            ),
         }
         let mut app = App {
             mirror_level: MirrorLevel::new(settings.config.mirror.volume),
@@ -263,6 +290,9 @@ impl App {
             next_poll: Instant::now(),
             updater: update::Updater::default(),
             want_window: false,
+            offer_install: crate::linux::install::should_offer(),
+            session,
+            shortcuts_paused: false,
             quit: false,
         };
         log(format!(
@@ -311,6 +341,7 @@ impl App {
                 }
             }
             m @ (Msg::Checked(_) | Msg::Installed(_)) => self.on_update(m),
+            Msg::Desktop(e) => self.on_desktop(e, el),
             Msg::Request(r) => {
                 let answer = self.on_request(&r.line, el);
                 let _ = r.reply.send(answer);

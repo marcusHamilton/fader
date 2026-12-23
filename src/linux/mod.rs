@@ -1,7 +1,12 @@
 pub mod app;
+pub mod dbus;
 pub mod headset;
+pub mod install;
 pub mod ipc;
 pub mod pulse;
+pub mod session;
+pub mod shortcuts;
+pub mod tray;
 pub mod update;
 pub mod util;
 pub mod window;

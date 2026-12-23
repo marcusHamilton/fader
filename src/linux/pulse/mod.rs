@@ -5,6 +5,7 @@
 
 use crate::core::devices::DeviceInfo;
 use crate::core::headset::UsbId;
+use crate::core::install::SoundProblem;
 use crate::core::mixer::{normalize_exe, SessionInfo};
 use serde_json::Value;
 use std::io::Read;
@@ -419,7 +420,29 @@ fn list(kind: &str) -> Result<String, String> {
 }
 
 pub fn try_streams() -> Result<Vec<Stream>, String> {
-    list("sink-inputs").map(|j| parse_streams(&j))
+    let answer = list("sink-inputs").map(|j| parse_streams(&j));
+    if let Ok(mut p) = PROBLEM.lock() {
+        *p = answer.as_ref().err().map(|e| problem_in(e));
+    }
+    answer
+}
+
+/// What kept the last look at the playing apps from working, if anything.
+static PROBLEM: Mutex<Option<SoundProblem>> = Mutex::new(None);
+
+/// Why Fader can't reach your sound right now, from the last poll.
+pub fn problem() -> Option<SoundProblem> {
+    PROBLEM.lock().ok().and_then(|p| p.clone())
+}
+
+fn problem_in(error: &str) -> SoundProblem {
+    if error.starts_with("pactl isn't available") {
+        SoundProblem::NoPactl
+    } else if error.starts_with("This pactl is too old") {
+        SoundProblem::TooOld
+    } else {
+        SoundProblem::NoServer
+    }
 }
 
 pub fn try_sinks() -> Result<Vec<Sink>, String> {

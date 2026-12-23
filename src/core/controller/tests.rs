@@ -32,6 +32,7 @@ fn mixer_screen() -> Screen {
             level: 1.0,
             muted: false,
         },
+        banner: None,
     })
 }
 

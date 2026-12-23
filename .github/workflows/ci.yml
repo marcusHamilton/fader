@@ -157,6 +157,14 @@ jobs:
           cp artifacts/fader-linux-x64/fader release/fader
           cp artifacts/fader-windows-x64/Fader-*-setup.exe release/
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          # Linux: a tarball keeps the program runnable once it's unpacked.
+          # The bare `fader` stays too, since that's what updates download.
+          chmod 755 release/fader
+          mkdir -p linux/Fader
+          cp release/fader linux/Fader/fader
+          printf '%s\n' 'Double-click fader (or run ./fader), then click Install in its window' \
+            'to add Fader to your app menu. From a terminal: ./fader --install' > linux/Fader/README.txt
+          tar -C linux -czf "release/Fader-$version-linux-x86_64.tar.gz" Fader
           entry() {
             jq -n --arg p "$1" --arg n "$2" --arg h "$(sha256sum "release/$2" | cut -d' ' -f1)" \
               --argjson s "$(stat -c %s "release/$2")" '{platform: $p, name: $n, size: $s, sha256: $h}'

@@ -414,3 +414,31 @@ pub(super) fn title_and_detail(
         align: Align::Left,
     });
 }
+
+/// A tinted pill in the accent colour that fills in on hover.
+pub(super) fn accent_button(
+    l: &mut Layout,
+    t: &Theme,
+    ui: &Interaction,
+    r: Rect,
+    label: &str,
+    hit: Hit,
+) {
+    let hovered = ui.hover == Some(hit);
+    let accent = ACCENT;
+    l.prims.push(Prim::Rect {
+        r,
+        radius: r.h / 2.0,
+        fill: t.tint(accent, hovered),
+        stroke: None,
+    });
+    l.prims.push(Prim::Text {
+        r,
+        text: label.into(),
+        size: BODY,
+        bold: true,
+        color: t.ink(accent),
+        align: Align::Center,
+    });
+    l.hits.push((r, hit));
+}

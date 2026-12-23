@@ -31,6 +31,8 @@ pub enum UiCmd {
     AddAppMenu(usize),
     /// Check for an update, or install the one found.
     UpdateAction,
+    /// The button on the main screen's banner.
+    BannerAction,
     /// Something was chosen on a list page.
     Picked(Pick, usize),
     Edit(Edit),
@@ -190,6 +192,7 @@ fn command_for(hit: Hit) -> Option<UiCmd> {
         Hit::Export => UiCmd::Export,
         Hit::Import => UiCmd::Import,
         Hit::UpdateAction => UiCmd::UpdateAction,
+        Hit::BannerAction => UiCmd::BannerAction,
         Hit::AddGroup => UiCmd::Edit(Edit::AddGroup),
         _ => return None,
     })

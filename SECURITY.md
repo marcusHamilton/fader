@@ -16,7 +16,12 @@ commands, so here is exactly what it trusts and why.
   reads or sends anything to a game. Each key press is checked against
   your hotkeys and dropped at once unless it's one of their keys; no key is
   logged, saved or sent anywhere. On Linux it uses X11 key grabs for the
-  hotkeys alone.
+  hotkeys alone, or on Wayland the desktop's shortcuts portal, which only
+  tells Fader when one of its own shortcuts is pressed.
+- **Linux desktop.** Fader talks to your session bus for two things only: its
+  tray icon (StatusNotifierItem) and the shortcuts portal. **Install** copies
+  Fader into your own folders (`~/.local/bin`, `~/.local/share`) and asks for
+  no password.
 - **Headsets.** With Follow headphones on, Fader asks the dongle of a headset
   it knows (the Arctis Nova 5) whether the headset is on. That one status
   question is all it sends: nothing that changes the headset's settings. It

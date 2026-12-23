@@ -32,8 +32,14 @@ src/core/        platform-free logic, all of it tested
   update/        release manifest, version checks, download checks
   settings.rs    the settings file on disk: guarded saves, import, export
   cli.rs         the command-line commands both platforms share
+  install.rs     Linux install places, desktop entries, missing-pactl advice
 src/win/         Windows: WASAPI, RegisterHotKey, Direct2D drawing, tray, WinHTTP, HID
 src/linux/       Linux: pactl, X11 grabs, winit + softbuffer window, curl, hidraw
+  dbus/          a small session-bus client (no D-Bus library)
+  tray.rs        the tray icon (StatusNotifierItem) and its menu
+  shortcuts.rs   Wayland hotkeys through the GlobalShortcuts portal
+  session.rs     starts both on the session bus
+  install.rs     copies Fader into ~/.local and writes its menu entry
   app/           on both: the app's state, poll, settings, outputs, actions
 src/skia/        draws a core layout with tiny-skia (Linux and previews)
 tests/           garbled-input tests and the real command line

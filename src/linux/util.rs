@@ -82,26 +82,6 @@ fn autostart_file() -> PathBuf {
         .join("fader.desktop")
 }
 
-/// The desktop entry that starts Fader when you log in.
-pub fn autostart_entry(exe: &str) -> String {
-    // The desktop entry spec: quote the path, escape \\ " ` $ inside the
-    // quotes, and write % as %%.
-    let mut quoted = String::new();
-    for c in exe.chars() {
-        match c {
-            '"' | '`' | '$' | '\\' => {
-                quoted.push('\\');
-                quoted.push(c);
-            }
-            '%' => quoted.push_str("%%"),
-            _ => quoted.push(c),
-        }
-    }
-    format!(
-        "[Desktop Entry]\nType=Application\nName=Fader\nComment=Per-app volume, hotkeys and dual output\nExec=\"{quoted}\" --background\nIcon=audio-volume-high\nTerminal=false\nX-GNOME-Autostart-enabled=true\n"
-    )
-}
-
 pub fn startup_enabled() -> bool {
     autostart_file().is_file()
 }
@@ -110,12 +90,19 @@ pub fn set_startup(on: bool) {
     let f = autostart_file();
     if on {
         if let Ok(exe) = std::env::current_exe() {
-            let _ = fs::create_dir_all(f.parent().unwrap_or(&f));
-            let _ = fs::write(&f, autostart_entry(&exe.display().to_string()));
+            write_autostart(&exe);
         }
     } else {
         let _ = fs::remove_file(&f);
     }
+}
+
+/// Starts `exe` in the background when you log in.
+pub fn write_autostart(exe: &std::path::Path) {
+    let f = autostart_file();
+    let _ = fs::create_dir_all(f.parent().unwrap_or(&f));
+    let entry = crate::core::install::autostart_entry(&exe.display().to_string());
+    let _ = fs::write(&f, entry);
 }
 
 /// The command socket: `$XDG_RUNTIME_DIR/fader.sock`, or without that, in
@@ -129,16 +116,17 @@ pub fn socket_path() -> PathBuf {
         .join("fader.sock")
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn autostart_entry_quotes_the_path() {
-        let e = autostart_entry("/home/me/My Apps/fader");
-        assert!(e.contains("Exec=\"/home/me/My Apps/fader\" --background\n"));
-        assert!(e.starts_with("[Desktop Entry]\nType=Application"));
-        let odd = autostart_entry("/opt/100% $HOME/fader");
-        assert!(odd.contains("Exec=\"/opt/100%% \\$HOME/fader\" --background"));
+/// Runs a program and forgets it (a thread waits so it doesn't linger).
+pub fn spawn_quiet(program: &str, args: &[&str]) {
+    let child = std::process::Command::new(program)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+    if let Ok(mut c) = child {
+        std::thread::spawn(move || {
+            let _ = c.wait();
+        });
     }
 }

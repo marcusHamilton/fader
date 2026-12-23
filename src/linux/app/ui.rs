@@ -1,6 +1,8 @@
 //! The window: opening it, building its screens and doing what it asks.
 use super::*;
 use crate::core::controller::percent;
+use crate::core::install::install_banner;
+use crate::core::view::Banner;
 
 impl App {
     pub(super) fn open_window(&mut self, el: &ActiveEventLoop) {
@@ -73,7 +75,7 @@ impl App {
                     level: self.mirror_level.level(),
                     muted: self.mirror_level.muted,
                 };
-                Screen::Mixer(screens::mixer_view(
+                let mut view = screens::mixer_view(
                     &self.settings.config,
                     &self.levels,
                     &Self::playing(&list, &self.discord.members()),
@@ -81,7 +83,9 @@ impl App {
                     output,
                     mirror,
                     SYSTEM_LABEL,
-                ))
+                );
+                view.banner = self.banner();
+                Screen::Mixer(view)
             }
             Page::Groups => Screen::Groups(screens::groups_view(&self.settings.config)),
             Page::Group(c) => match screens::group_view(&self.settings.config, c, &w.ctl) {
@@ -289,6 +293,12 @@ impl App {
                 }
                 false
             }
+            UiCmd::BannerAction => {
+                if self.banner().is_some_and(|b| b.action.is_some()) {
+                    self.install_from_window();
+                }
+                true
+            }
             UiCmd::UpdateAction => {
                 let next = self.updater.press(self.update_source());
                 self.update_next(next);
@@ -436,4 +446,34 @@ fn clipboard_text() -> Option<String> {
             .success()
             .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
     })
+}
+
+impl App {
+    /// The card above the groups: a sound problem first, else the offer to
+    /// put Fader in the app menu.
+    fn banner(&self) -> Option<Banner> {
+        if let Some(problem) = pulse::problem() {
+            let os = std::fs::read_to_string("/etc/os-release")
+                .or_else(|_| std::fs::read_to_string("/usr/lib/os-release"))
+                .unwrap_or_default();
+            return Some(problem.banner(&os));
+        }
+        self.offer_install.then(install_banner)
+    }
+
+    /// Installs Fader into your own folders and starts the installed copy,
+    /// which takes over once this one has quit.
+    fn install_from_window(&mut self) {
+        match crate::linux::install::install() {
+            Ok(program) => {
+                self.offer_install = false;
+                crate::linux::install::start_installed(&program);
+                self.quit = true;
+            }
+            Err(e) => {
+                log(format!("Install: {e}"));
+                notify("Fader couldn't install", &e);
+            }
+        }
+    }
 }

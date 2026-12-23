@@ -288,3 +288,31 @@ fn names_with_control_characters_still_save() {
     let back = Config::parse(&c.to_toml()).unwrap();
     assert_eq!(back.groups[0].name, "a\u{7f}b");
 }
+
+#[test]
+fn hotkeys_are_described_in_words() {
+    let c = cfg();
+    let words: Vec<String> = c
+        .bindings
+        .iter()
+        .map(|b| action_description(&b.actions, &c.groups))
+        .collect();
+    assert!(
+        words.contains(&"Everything quieter".to_string()),
+        "{words:?}"
+    );
+    assert!(
+        words.contains(&"Everything quieter, Discord louder".to_string()),
+        "{words:?}"
+    );
+    assert!(
+        words.contains(&"Dual output on or off".to_string()),
+        "{words:?}"
+    );
+    assert!(words.contains(&"Mute Discord".to_string()), "{words:?}");
+    assert_eq!(action_description(&[], &c.groups), "Fader hotkey");
+    assert_eq!(
+        action_description(&[Action::Set(Target::Master, 30)], &c.groups),
+        "Main output to 30%"
+    );
+}

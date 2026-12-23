@@ -25,6 +25,18 @@ pub struct MixerView {
     pub output: String,
     pub groups: Vec<MixerGroup>,
     pub mirror: MirrorView,
+    /// A card above the groups: something to set up, or a problem.
+    pub banner: Option<Banner>,
+}
+
+/// A card across the top of the main screen, with an optional button.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Banner {
+    pub title: String,
+    pub detail: String,
+    /// The button's label.
+    pub action: Option<String>,
+    pub error: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]

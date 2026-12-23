@@ -187,6 +187,7 @@ pub fn mixer_view(
         output,
         groups,
         mirror,
+        banner: None,
     }
 }
 

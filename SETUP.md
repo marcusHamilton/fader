@@ -53,28 +53,51 @@ Settings > Apps > Fader > Uninstall. Your settings are kept unless you tick
 ## Linux
 
 Needs a 64-bit distribution from 2022 or newer (glibc 2.35: Ubuntu 22.04,
-Debian 12, Fedora 36), PipeWire (with `pipewire-pulse`) or PulseAudio, and
-`pactl` (`pulseaudio-utils` on Debian and Ubuntu). The window needs `libxkbcommon-x11`,
-which nearly every desktop already has; without it Fader runs without a window.
+Debian 12, Fedora 36, any current Arch or CachyOS), PipeWire (with
+`pipewire-pulse`) or PulseAudio, and `pactl` (`libpulse` on Arch and
+CachyOS, `pulseaudio-utils` on Debian, Ubuntu and Fedora). If `pactl` or the
+sound server is missing, Fader's window says so, with the command for your
+distro. The window needs `libxkbcommon-x11`, which nearly every desktop
+already has.
 
-```sh
-chmod +x fader
-./fader            # runs Fader and opens its window
-./fader open       # opens the window of the running Fader
-./fader quit
-```
+### Install
 
-There's no tray icon on Linux: running `fader` again, or `fader open`, brings
-the window back, and closing it leaves Fader running. To keep your terminal,
-start it with `./fader &`, or let **Start when you log in** run it.
+1. Download **Fader-…-linux-x86_64.tar.gz** from the newest release and
+   open it (Dolphin, Files or Ark can, or `tar xf` in a terminal).
+2. Double-click `fader` in the Fader folder. Its window opens.
+3. Click **Install** on the card at the top. Fader copies itself to
+   `~/.local/bin/fader`, adds itself to your app menu with its icon, and
+   restarts from there. No password is needed, and updates keep working
+   because the program sits in your own folder. The downloaded copy can go.
 
-Settings: `~/.config/fader/fader.toml`. Log: `~/.local/state/fader/fader.log`.
+From a terminal it's `./fader --install`. `fader --uninstall` takes it out
+of the app menu again and keeps your settings.
+
 **Start when you log in** (on the Settings page) adds
-`~/.config/autostart/fader.desktop`, which starts it with `--background`.
+`~/.config/autostart/fader.desktop`, which starts it in the background.
+Settings: `~/.config/fader/fader.toml`. Log: `~/.local/state/fader/fader.log`.
 
-**Hotkeys on X11** work like on Windows. **On Wayland**, apps can't grab keys,
-so bind keys in your desktop's keyboard shortcuts (GNOME: Settings > Keyboard >
-Custom Shortcuts; KDE: Shortcuts > Custom) to commands such as:
+### Tray icon
+
+Fader puts an icon in the tray where the desktop shows tray icons: KDE
+Plasma (CachyOS's default), and GNOME with the AppIndicator extension
+(Ubuntu has it on). Click it to open the window; its menu opens the window or
+quits Fader. Closing the window leaves Fader running. Without a tray, open
+Fader from the app menu again, or run `fader open`.
+
+### Hotkeys
+
+**On Wayland** (KDE Plasma 5.27 and newer, GNOME 48 and newer, Hyprland),
+Fader hands its hotkeys to the desktop's global shortcuts portal. The first
+time, the desktop asks you to confirm them; on KDE they then show under
+System Settings > Shortcuts > Fader, where you can change the keys. Each
+press does one step, so hold-to-repeat doesn't apply there.
+
+**On X11** Fader grabs its keys itself, as on Windows.
+
+**Without the portal** (an older desktop), bind keys in your desktop's
+keyboard shortcuts (GNOME: Settings > Keyboard > Custom Shortcuts; KDE:
+Shortcuts > Custom) to commands such as:
 
 ```sh
 fader do "down Everything"
@@ -83,8 +106,9 @@ fader do "down Everything; up Discord"
 fader do mirror
 ```
 
-The "window in front" group needs X11 to know which window is in front. The
-window follows GNOME's light or dark style; on other desktops it's dark.
+The "window in front" group needs to know which window is in front, which
+only X11 tells. The window follows GNOME's light or dark style; on other
+desktops it's dark.
 
 Export and import use your desktop's file dialog (zenity or kdialog). Without
 either, export saves to `~/fader-settings.toml` and import reads from there.

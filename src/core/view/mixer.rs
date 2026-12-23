@@ -20,6 +20,9 @@ pub(super) fn layout_mixer(
     });
     output_button(l, &view.output, t, ui, me, header);
     let mut y = header.bottom() + 10.0;
+    if let Some(b) = &view.banner {
+        y = banner(l, b, t, ui, y) + GAP;
+    }
     for (i, group) in view.groups.iter().enumerate() {
         let card = Rect::new(PAD, y, WIDTH - 2.0 * PAD, CARD_H);
         let c = SliderCard {
@@ -43,6 +46,32 @@ pub(super) fn layout_mixer(
         mirror_off_card(l, &view.mirror, t, ui, me, y)
     } + GAP;
     footer(l, t, ui, y);
+}
+
+/// Something to set up, or a problem, with its button. Returns its bottom.
+fn banner(l: &mut Layout, b: &Banner, t: &Theme, ui: &Interaction, y: f32) -> f32 {
+    let card = Rect::new(PAD, y, WIDTH - 2.0 * PAD, 64.0);
+    card_box(l, t, card, t.card);
+    let button_w = if b.action.is_some() { 88.0 } else { 0.0 };
+    let detail = if b.error { DANGER } else { t.text2 };
+    title_and_detail(
+        l,
+        t,
+        card,
+        card.w - 2.0 * INSET - button_w,
+        (&b.title, &b.detail),
+        detail,
+    );
+    if let Some(label) = &b.action {
+        let r = Rect::new(
+            card.right() - INSET - button_w,
+            card.center_y() - 16.0,
+            button_w,
+            32.0,
+        );
+        accent_button(l, t, ui, r, label, Hit::BannerAction);
+    }
+    card.bottom()
 }
 
 /// The current output as a button that opens the list of devices.

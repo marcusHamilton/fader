@@ -4,6 +4,7 @@
 
 use crate::core::controller::{Controller, Cursor, DoubleClicks, Out};
 use crate::core::hotkey::{MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN};
+use crate::core::install::APP_ID;
 use crate::core::view::{Screen, Slot, Theme};
 use crate::skia::{render, Fonts};
 use softbuffer::{Context, Surface};
@@ -14,6 +15,8 @@ use winit::dpi::LogicalSize;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::ActiveEventLoop;
 use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
+use winit::platform::wayland::WindowAttributesExtWayland;
+use winit::platform::x11::WindowAttributesExtX11;
 use winit::window::{CursorIcon, Window, WindowId};
 
 pub struct UiWindow {
@@ -41,7 +44,11 @@ pub fn desktop_theme() -> Theme {
 
 impl UiWindow {
     pub fn open(el: &ActiveEventLoop, theme: Theme) -> Result<UiWindow, String> {
-        let attrs = Window::default_attributes()
+        // The app id names the window for the desktop, so it shows Fader's
+        // icon from its menu entry: WM_CLASS on X11, app_id on Wayland.
+        let attrs = Window::default_attributes();
+        let attrs = WindowAttributesExtX11::with_name(attrs, APP_ID, APP_ID);
+        let attrs = WindowAttributesExtWayland::with_name(attrs, APP_ID, APP_ID)
             .with_title("Fader")
             .with_resizable(false)
             .with_visible(false)

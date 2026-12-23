@@ -5,7 +5,7 @@ use super::*;
 use crate::core::cli as shared;
 use crate::core::config::Config;
 
-const HELP: [(&str, &str); 5] = [
+const HELP: [(&str, &str); 7] = [
     (
         "fader",
         "run Fader and open its window; closing the window keeps it running",
@@ -20,6 +20,14 @@ const HELP: [(&str, &str); 5] = [
         "e.g. fader do \"up Everything; down Discord\"",
     ),
     ("fader reload | quit", "reload the settings, or stop Fader"),
+    (
+        "fader --install",
+        "put Fader in your app menu (~/.local/bin, no password needed)",
+    ),
+    (
+        "fader --uninstall",
+        "take it out of the app menu again; your settings stay",
+    ),
 ];
 
 pub(super) fn cli(args: &[String]) -> i32 {
@@ -32,6 +40,25 @@ pub(super) fn cli(args: &[String]) -> i32 {
         }
         "do" | "open" | "quit" | "reload" => tell_running_copy(args),
         "--devices" => list_devices(),
+        "--install" => match crate::linux::install::install() {
+            Ok(program) => {
+                println!(
+                    "Fader is in your app menu now, run from {}.",
+                    program.display()
+                );
+                0
+            }
+            Err(e) => failed(&e),
+        },
+        "--uninstall" => {
+            match crate::linux::install::uninstall() {
+                Ok(()) => {
+                    println!("Fader is out of your app menu. Your settings are still in ~/.config/fader.");
+                    0
+                }
+                Err(e) => failed(&e),
+            }
+        }
         "--apps" => match pulse::try_streams() {
             Ok(list) => {
                 let (settings, _) = SettingsFile::open(path);

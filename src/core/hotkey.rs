@@ -252,9 +252,106 @@ pub fn x11_keysym(vk: u32) -> Option<u32> {
     })
 }
 
+/// A hotkey as the desktop's global shortcuts portal takes it: modifiers
+/// in capitals and the key by its keysym name, as in "CTRL+SHIFT+F7".
+/// `None` for a key it has no name for.
+pub fn portal_trigger(h: &Hotkey) -> Option<String> {
+    let key = match h.vk {
+        0x41..=0x5A => ((h.vk as u8) as char).to_ascii_lowercase().to_string(),
+        0x30..=0x39 => ((h.vk as u8) as char).to_string(),
+        0x70..=0x87 => format!("F{}", h.vk - 0x6F),
+        0x60..=0x69 => format!("KP_{}", h.vk - 0x60),
+        _ => KEYSYM_NAMES
+            .iter()
+            .find(|&&(vk, _)| vk == h.vk)?
+            .1
+            .to_string(),
+    };
+    let mut out = String::new();
+    for (bit, name) in [
+        (MOD_CONTROL, "CTRL"),
+        (MOD_ALT, "ALT"),
+        (MOD_SHIFT, "SHIFT"),
+        (MOD_WIN, "LOGO"),
+    ] {
+        if h.mods & bit != 0 {
+            out.push_str(name);
+            out.push('+');
+        }
+    }
+    out.push_str(&key);
+    Some(out)
+}
+
+/// Keysym names for the keys that aren't letters, digits or F keys.
+const KEYSYM_NAMES: &[(u32, &str)] = &[
+    (0x08, "BackSpace"),
+    (0x09, "Tab"),
+    (0x0D, "Return"),
+    (0x13, "Pause"),
+    (0x14, "Caps_Lock"),
+    (0x1B, "Escape"),
+    (0x20, "space"),
+    (0x21, "Page_Up"),
+    (0x22, "Page_Down"),
+    (0x23, "End"),
+    (0x24, "Home"),
+    (0x25, "Left"),
+    (0x26, "Up"),
+    (0x27, "Right"),
+    (0x28, "Down"),
+    (0x2C, "Print"),
+    (0x2D, "Insert"),
+    (0x2E, "Delete"),
+    (0x6A, "KP_Multiply"),
+    (0x6B, "KP_Add"),
+    (0x6D, "KP_Subtract"),
+    (0x6E, "KP_Decimal"),
+    (0x6F, "KP_Divide"),
+    (0x90, "Num_Lock"),
+    (0x91, "Scroll_Lock"),
+    (0xAD, "XF86AudioMute"),
+    (0xAE, "XF86AudioLowerVolume"),
+    (0xAF, "XF86AudioRaiseVolume"),
+    (0xB0, "XF86AudioNext"),
+    (0xB1, "XF86AudioPrev"),
+    (0xB2, "XF86AudioStop"),
+    (0xB3, "XF86AudioPlay"),
+    (0xBA, "semicolon"),
+    (0xBB, "equal"),
+    (0xBC, "comma"),
+    (0xBD, "minus"),
+    (0xBE, "period"),
+    (0xBF, "slash"),
+    (0xC0, "grave"),
+    (0xDB, "bracketleft"),
+    (0xDC, "backslash"),
+    (0xDD, "bracketright"),
+    (0xDE, "apostrophe"),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn portal_triggers_name_keys_by_keysym() {
+        let t = |s: &str| Hotkey::parse(s).ok().and_then(|h| portal_trigger(&h));
+        assert_eq!(t("F7").as_deref(), Some("F7"));
+        assert_eq!(t("Shift+F8").as_deref(), Some("SHIFT+F8"));
+        assert_eq!(t("Ctrl+Alt+Left").as_deref(), Some("CTRL+ALT+Left"));
+        assert_eq!(t("Ctrl+Alt+D").as_deref(), Some("CTRL+ALT+d"));
+        assert_eq!(t("Win+Num5").as_deref(), Some("LOGO+KP_5"));
+        assert_eq!(t("VolumeUp").as_deref(), Some("XF86AudioRaiseVolume"));
+        assert_eq!(portal_trigger(&Hotkey { mods: 0, vk: 0xFE }), None);
+        // Every named key has a keysym name, so none is left out.
+        for &(_, vk) in NAMED {
+            assert!(
+                portal_trigger(&Hotkey { mods: 0, vk }).is_some(),
+                "0x{vk:02X}"
+            );
+        }
+    }
 
     #[test]
     fn parses_modifiers_and_arrow() {

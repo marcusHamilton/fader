@@ -142,6 +142,33 @@ pub fn action_text(actions: &[Action], groups: &[Group]) -> String {
         .join("; ")
 }
 
+/// What a hotkey does, in words for a list of shortcuts, such as the
+/// desktop's own: "Everything quieter, Discord louder".
+pub fn action_description(actions: &[Action], groups: &[Group]) -> String {
+    let name = |t: Target| match t {
+        Target::Mirror => "Dual output".to_string(),
+        Target::Master => "Main output".to_string(),
+        t => target_name(t, groups),
+    };
+    let parts: Vec<String> = actions
+        .iter()
+        .map(|a| match *a {
+            Action::Up(t) => format!("{} louder", name(t)),
+            Action::Down(t) => format!("{} quieter", name(t)),
+            Action::ToggleMute(t) => format!("Mute {}", name(t)),
+            Action::Set(t, v) => format!("{} to {v}%", name(t)),
+            Action::ToggleMirror => "Dual output on or off".into(),
+            Action::NextOutput => "Next output device".into(),
+            Action::Reload => "Reload settings".into(),
+        })
+        .collect();
+    let text = parts.join(", ");
+    match text.get(..1) {
+        Some(first) => first.to_uppercase() + &text[1..],
+        None => "Fader hotkey".into(),
+    }
+}
+
 fn q(s: &str) -> String {
     let mut out = String::from("\"");
     for c in s.chars() {
