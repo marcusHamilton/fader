@@ -200,7 +200,8 @@ pub(super) struct MainOutputs {
 const KEPT: usize = 8;
 
 impl MainOutputs {
-    pub(super) fn is(&mut self, main: DeviceInfo) {
+    /// The main output is now `main`; the one before it is remembered.
+    pub(super) fn became(&mut self, main: DeviceInfo) {
         if self.now.as_ref().is_some_and(|now| now.id == main.id) {
             return;
         }

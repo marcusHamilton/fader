@@ -261,13 +261,8 @@ pub fn communications_follow(main: Option<&str>, calls: Option<&DeviceInfo>) -> 
 /// Whether the calls default is stranded on a virtual mixer while the main
 /// output is a real device, so it should be moved over without waiting for
 /// a switch: after a boot, say.
-pub fn calls_stranded(main: Option<&DeviceInfo>, calls: Option<&DeviceInfo>) -> bool {
-    match (main, calls) {
-        (Some(main), Some(calls)) => {
-            main.id != calls.id && is_virtual_mixer(&calls.name) && !is_virtual_mixer(&main.name)
-        }
-        _ => false,
-    }
+pub fn calls_stranded(main: &DeviceInfo, calls: &DeviceInfo) -> bool {
+    main.id != calls.id && is_virtual_mixer(&calls.name) && !is_virtual_mixer(&main.name)
 }
 
 #[cfg(test)]
@@ -335,12 +330,11 @@ mod tests {
             "vm",
             "VoiceMeeter Aux Input (VB-Audio VoiceMeeter AUX VAIO)",
         );
-        assert!(calls_stranded(Some(&spk), Some(&vm)));
-        assert!(!calls_stranded(Some(&spk), Some(&headset)));
-        assert!(!calls_stranded(Some(&spk), Some(&spk)));
+        assert!(calls_stranded(&spk, &vm));
+        assert!(!calls_stranded(&spk, &headset));
+        assert!(!calls_stranded(&spk, &spk));
         // The main output is itself on Voicemeeter: nothing better to move to.
-        assert!(!calls_stranded(Some(&vm), Some(&vm)));
-        assert!(!calls_stranded(None, Some(&vm)));
+        assert!(!calls_stranded(&vm, &vm));
         assert!(is_virtual_mixer("CABLE Input (VB-Audio Virtual Cable)"));
         assert!(!is_virtual_mixer("Headphones (Arctis Nova 5)"));
     }

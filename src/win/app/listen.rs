@@ -122,8 +122,10 @@ impl App {
                 id,
                 repeats: b.actions.iter().all(Action::repeats),
             });
-        if let Some(press) = press {
-            self.fallback.key_down(vk, press, Instant::now());
+        let Some(press) = press else {
+            return;
+        };
+        if self.fallback.key_down(vk, press, Instant::now()) {
             self.start_timer(FALLBACK_TIMER, WAIT.as_millis() as u32 + 5);
         }
     }

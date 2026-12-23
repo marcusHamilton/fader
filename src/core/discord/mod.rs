@@ -192,9 +192,7 @@ impl Link {
             muted,
         }));
     }
-}
 
-impl Link {
     /// Tells the link which device is the main output now.
     fn main_output(&self, main: DeviceInfo) {
         let _ = self.orders.send(Order::Main(main));

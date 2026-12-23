@@ -565,9 +565,9 @@ fn two_close_names_match_neither() {
 #[test]
 fn the_main_output_remembers_the_ones_before() {
     let mut mains = MainOutputs::default();
-    mains.is(windows("1", "Speakers"));
-    mains.is(windows("2", "Headphones"));
-    mains.is(windows("1", "Speakers"));
+    mains.became(windows("1", "Speakers"));
+    mains.became(windows("2", "Headphones"));
+    mains.became(windows("1", "Speakers"));
     let before: Vec<&str> = mains.before.iter().map(|d| d.id.as_str()).collect();
     assert_eq!(before, vec!["2"]);
     assert!(mains.unseen);
@@ -584,7 +584,7 @@ fn the_log_says_where_discord_s_voice_plays() {
         line.ends_with("VoiceMeeter Input (VB-Audio VoiceMeeter VAIO)"),
         "{line}"
     );
-    mains.is(speakers);
+    mains.became(speakers);
     let (to, line) = plan(&voice("vm"), &mains);
     assert_eq!(to.map(|d| d.id), Some("spk".to_string()));
     assert!(line.contains("moved from VoiceMeeter Input"), "{line}");
@@ -601,7 +601,7 @@ fn the_log_says_where_discord_s_voice_plays() {
         line.contains("Default, which plays on the main output (Speakers"),
         "{line}"
     );
-    mains.is(nova);
+    mains.became(nova);
     let (_, line) = plan(&voice("jabra"), &mains);
     assert!(
         line.contains("stays on Headset Earphone (Jabra Evolve), chosen in Discord"),

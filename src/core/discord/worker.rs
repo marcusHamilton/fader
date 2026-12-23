@@ -88,7 +88,7 @@ impl Worker {
                 let wait = until.saturating_duration_since(Instant::now());
                 match self.inbox.recv_timeout(wait) {
                     Ok(Order::Quit) | Err(mpsc::RecvTimeoutError::Disconnected) => return,
-                    Ok(Order::Main(main)) => mains.is(main),
+                    Ok(Order::Main(main)) => mains.became(main),
                     Ok(Order::Set(_)) => {}
                     Err(mpsc::RecvTimeoutError::Timeout) => break,
                 }
@@ -171,7 +171,7 @@ impl Worker {
                 Ok(Order::Quit) | Err(mpsc::RecvTimeoutError::Disconnected) => return Ended::Quit,
                 Ok(Order::Set(change)) => Some(change),
                 Ok(Order::Main(main)) => {
-                    mains.is(main);
+                    mains.became(main);
                     None
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
@@ -291,7 +291,7 @@ impl Worker {
         while let Ok(order) = self.inbox.try_recv() {
             match order {
                 Order::Quit => return None,
-                Order::Main(main) => mains.is(main),
+                Order::Main(main) => mains.became(main),
                 Order::Set(c) => match changes.iter_mut().find(|old| old.id == c.id) {
                     Some(old) => *old = c,
                     None => changes.push(c),

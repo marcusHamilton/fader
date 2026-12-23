@@ -477,7 +477,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_INPUT => {
             if let Some((vk, down)) = listen::key_in(lp) {
-                try_with_app(|a| a.on_key(vk, down));
+                // Kept for later while a menu holds the app, so no release
+                // is missed.
+                with_app_or_later(move |a| a.on_key(vk, down));
             }
             // SAFETY: passing the message on lets Windows free its input.
             unsafe { DefWindowProcW(hwnd, msg, wp, lp) }

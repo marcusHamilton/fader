@@ -43,19 +43,24 @@ pub struct HotkeyFallback {
 
 impl HotkeyFallback {
     /// A hotkey's key went down (or repeated, while held) with exactly
-    /// that hotkey's modifiers.
-    pub fn key_down(&mut self, vk: u32, press: Press, now: Instant) {
+    /// that hotkey's modifiers. Returns whether this press is the first to
+    /// wait, so the platform starts its timer: only then, since starting a
+    /// running timer again would restart its countdown, and a held key
+    /// repeats faster than the wait.
+    pub fn key_down(&mut self, vk: u32, press: Press, now: Instant) -> bool {
         let repeat = self.hold(vk, now);
         if repeat && !press.repeats {
-            return;
+            return false;
         }
         self.prune(now);
         if let Some(i) = self.ahead.iter().position(|(id, _)| *id == press.id) {
             // Its hotkey already came: nothing more to do.
             self.ahead.remove(i);
-            return;
+            return false;
         }
+        let first = self.waiting.is_empty();
         self.waiting.push((press.id, now));
+        first
     }
 
     /// A hotkey's key went up.
@@ -188,6 +193,53 @@ mod tests {
         // A release that was missed: a press long after is a new one.
         f.key_down(F8, MUTE, ms(t, 3000));
         assert_eq!(f.due(ms(t, 3100)), vec![2]);
+    }
+
+    /// A held volume key in a game that keeps hotkeys from Fader: Windows
+    /// repeats it every 33 ms, and the platform's timer ticks every 65 ms
+    /// from when it's started. Steps must come while the key is held, not
+    /// all at once when it's let go.
+    #[test]
+    fn a_held_key_steps_while_it_is_held() {
+        let t = Instant::now();
+        let mut f = HotkeyFallback::default();
+        let mut timer: Option<u64> = None;
+        let mut fired = Vec::new();
+        let mut next_repeat = 0;
+        for now in 0..=600u64 {
+            if now == next_repeat && now <= 500 {
+                if f.key_down(F8, STEP, ms(t, now)) {
+                    timer = Some(now);
+                }
+                next_repeat += 33;
+            }
+            if let Some(started) = timer {
+                if now > started && (now - started) % 65 == 0 {
+                    fired.extend(f.due(ms(t, now)).into_iter().map(|_| now));
+                    if !f.waiting() {
+                        timer = None;
+                    }
+                }
+            }
+        }
+        f.key_up(F8);
+        assert_eq!(fired.len(), 16, "{fired:?}");
+        assert!(
+            fired.iter().filter(|&&at| at <= 260).count() >= 6,
+            "{fired:?}"
+        );
+        assert!(fired.iter().all(|&at| at <= 600));
+    }
+
+    #[test]
+    fn only_the_first_waiting_press_starts_the_timer() {
+        let t = Instant::now();
+        let mut f = HotkeyFallback::default();
+        assert!(f.key_down(F8, STEP, t));
+        assert!(!f.key_down(F8, STEP, ms(t, 33)));
+        f.due(ms(t, 200));
+        f.key_up(F8);
+        assert!(f.key_down(F8, STEP, ms(t, 300)));
     }
 
     #[test]

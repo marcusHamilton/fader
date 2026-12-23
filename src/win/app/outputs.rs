@@ -258,7 +258,7 @@ impl App {
             name(&found.calls)
         ));
         if let (Some(main), Some(calls)) = (&found.main, &found.calls) {
-            if calls_stranded(Some(main), Some(calls)) {
+            if calls_stranded(main, calls) {
                 match audio::set_calls_output(&main.id) {
                     Ok(()) => log(format!(
                         "Windows' output for calls was {}, a virtual mixer; it's now {}, the main output",
